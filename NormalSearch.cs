@@ -22,7 +22,8 @@ namespace Stellar.ModuleOptimizer;
 ///      never accepted; a start that misses one is first repaired). A climb that reaches a set an earlier climb
 ///      stood on stops (it would retrace that climb).
 ///   3. Polish — the best <see cref="NormalTuning.PolishCount"/> local optima get a pair swap over the whole
-///      inventory (two out, ANY two in: 10 x C(n, 2) sets), climbing again while it improves.
+///      inventory (two out, ANY two in: 10 x C(n, 2) sets — narrowed past ~1,100 candidates by
+///      <see cref="NormalTuning.PolishBudget"/>), climbing again while it improves.
 ///   4. Harvest — the best kept sets get their single and pair neighbourhoods scored (nothing moves), so the list
 ///      holds the near-best sets around the best one, not only what the climbs passed.
 ///
@@ -39,6 +40,9 @@ internal sealed partial class NormalSearch
     // Scored sets between cancellation checks / progress publishes.
     private const int CheckEvery = 4096;
 
+    // C(K, 2): the pick pairs a pair swap takes out.
+    private const long PairOuts = K * (K - 1) / 2;
+
     // Share of the progress bar per phase: the pool, then the climbs; polish + harvest get the rest.
     private const float PoolShare = 0.5f;
     private const float ClimbShare = 0.3f;
@@ -54,6 +58,7 @@ internal sealed partial class NormalSearch
     private readonly int[] _cur = new int[K];   // the set being scored / climbed, candidate indices
     private readonly bool[] _inCombo;          // _inCombo[j]: j is in the climbed set
     private int[] _pool = Array.Empty<int>();
+    private readonly int _polishWidth;        // see PolishWidthFor
 
     // Least-deficit pool set, the repair start when no pool set meets the floors.
     private readonly int[] _nearPicks = new int[K];
@@ -79,7 +84,8 @@ internal sealed partial class NormalSearch
         _ct = ct;
         _inCombo = new bool[_n];
         _swapBest = new int[_n];
-        _shortlist = new int[Math.Max(K, Math.Min(_n, Math.Max(tuning.ShortlistSize, tuning.PolishWidth)))];
+        _polishWidth = PolishWidthFor(_n, tuning.PolishBudget);
+        _shortlist = new int[Math.Max(K, Math.Min(_n, Math.Max(tuning.ShortlistSize, _polishWidth)))];
     }
 
     /// <summary>
@@ -239,8 +245,17 @@ internal sealed partial class NormalSearch
         long n = _n;
         var focus = _tuning.FocusLevel >= 2 ? 231 : _tuning.FocusLevel == 1 ? 21 : 0;
         var climbs = (long)(_tuning.StartCount + focus) * 3 * K * n;
-        var polish = (long)_tuning.PolishCount * (K * n + (K * (K - 1) / 2) * Math.Min(_tuning.PolishWidth, _n) * n);
+        var polish = (long)_tuning.PolishCount * (K * n + Math.Min(_tuning.PolishBudget, PairOuts * n * (n - 1) / 2));
         return climbs + polish;
+    }
+
+    // Polish width for an n-module inventory: every pair (n) while the C(K,2) x C(n,2) sets of a whole-inventory
+    // pair round fit the budget, else the most first-in candidates the budget pays for (each costs C(K,2) x n sets).
+    // 6M sets: every pair up to ~1,100 modules (a one-category bag); ~315 first-in candidates at 1,900.
+    internal static int PolishWidthFor(int n, long budget)
+    {
+        if (n <= K || PairOuts * n * (n - 1) / 2 <= budget) return n;
+        return (int)Math.Clamp(budget / (PairOuts * n), K, n);
     }
 
     private static double Ms(long from, long to) => (to - from) * 1000d / Stopwatch.Frequency;

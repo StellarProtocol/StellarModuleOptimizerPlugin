@@ -35,7 +35,7 @@ public class NormalVsBruteForceTests
 
     internal static readonly NormalTuning Stress = new(
         PoolSize: 16, AttrReserve: 1, StartCount: 8, ShortlistSize: 32, PolishCount: 2,
-        PolishWidth: NormalTuning.WholeInventory);
+        PolishBudget: 6_000_000);
 
     private readonly ITestOutputHelper _out;
 

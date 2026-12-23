@@ -69,9 +69,10 @@ internal sealed record OptimizeResult(
 /// <summary>
 /// Knobs of <see cref="NormalSearch"/>. <see cref="Default"/> is what ships; the proof tests also run a scaled-down
 /// set (a pool far smaller than the inventory) so the local search, not the pool, has to find the best set.
-/// Default measured on a synthetic 1,900-module inventory, all 1,900 in the mask (Release, one core):
-/// ~0.4-0.55 s with floors, ~1.0 s without (the whole-inventory pair polish is ~2/3 of that); a one-category mask
-/// (~1/3 of the bag) is several times faster — the polish grows with n², the climbs with n.
+/// Default measured on a synthetic 1,900-module bag (Release, one core, box ~75% busy with other work): all 1,900
+/// in the mask 0.4-0.5 s with floors, ~0.8 s without; Attack mask only (635 candidates) 0.1-0.26 s. The polish
+/// budget is what keeps the all-categories case near a second: a whole-inventory pair round is 10 x C(n,2) sets
+/// (18M at 1,900), so past ~1,100 candidates the polish narrows its first incoming module (see PolishWidthFor).
 /// </summary>
 internal sealed record NormalTuning(
     int PoolSize,         // modules whose every 5-combination is enumerated
@@ -79,17 +80,13 @@ internal sealed record NormalTuning(
     int StartCount,       // best distinct pool combos the local search starts from
     int ShortlistSize,    // modules tried in pairs when no single swap improves
     int PolishCount,      // best local optima polished with pair swaps reaching the WHOLE inventory
-    int PolishWidth,      // polish: first incoming module from this many best single-swap candidates
-                          // (WholeInventory = every pair), second from anywhere
+    long PolishBudget,    // polish: sets per pair round. Every pair of the inventory while 10 x C(n,2) fits; past
+                          // that, the first incoming module comes from the best budget/(10n) single-swap candidates
     int FocusLevel = 2)   // focus starts: 0 none, 1 one per attr, 2 also one per attr pair
 {
-    /// <summary><see cref="PolishWidth"/> meaning "every pair of the inventory".</summary>
-    internal const int WholeInventory = int.MaxValue;
-
     internal static readonly NormalTuning Default = new(
-        PoolSize: 48, AttrReserve: 3, StartCount: 24, ShortlistSize: 32, PolishCount: 2, PolishWidth: WholeInventory);
+        PoolSize: 48, AttrReserve: 3, StartCount: 24, ShortlistSize: 32, PolishCount: 2, PolishBudget: 6_000_000);
 }
-
 
 /// <summary>What a Normal search did, per phase — logged on one line by <c>LogOptimize</c>.</summary>
 internal sealed record NormalStats(

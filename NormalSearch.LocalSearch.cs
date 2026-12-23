@@ -62,7 +62,7 @@ internal sealed partial class NormalSearch
     }
 
     // Polish: single swaps (they also rank the candidates), then pair swaps
-    // with one incoming module from the PolishWidth best single-swap
+    // with one incoming module from the _polishWidth best single-swap
     // candidates and the other from the WHOLE inventory; climb again after
     // any improvement.
     private void PolishFrom(int[] start)
@@ -77,8 +77,8 @@ internal sealed partial class NormalSearch
             }
             if (_cancelled) break;
             // A width covering the inventory means every pair (each scored once).
-            var whole = _tuning.PolishWidth >= _n;
-            if (!whole) BuildShortlist(_tuning.PolishWidth);
+            var whole = _polishWidth >= _n;
+            if (!whole) BuildShortlist(_polishWidth);
             if (!PairSwap(ref score, innerAll: true, outerAll: whole)) break;
             _polishImprovements++;
         }
