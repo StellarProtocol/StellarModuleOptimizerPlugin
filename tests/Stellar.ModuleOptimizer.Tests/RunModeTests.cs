@@ -69,8 +69,10 @@ public class RunModeTests
         Assert.Equal(OptimizeOutcome.ExactLimitFellBack, exact.Outcome);
         Assert.Equal(OptimizeMode.Normal, exact.ModeUsed);
         Assert.False(progress.IsExact);
-        Assert.Equal(TestModules.Choose(40, ModuleOptimizerEngine.SlotCount), progress.Total);
-        Assert.Equal(progress.Total, progress.Checked);
+        // The Normal phase's own counters (Begin resets them when it takes over): it ran to the end.
+        Assert.Equal(exact.Checked, progress.Checked);
+        Assert.True(progress.Total >= progress.Checked);
+        Assert.Equal(1f, progress.Fraction01);
         AssertSameCombos(normal.Combos, exact.Combos);
     }
 
@@ -115,8 +117,12 @@ public class RunModeTests
         Assert.True(result.Checked >= seen, $"checked={result.Checked} < progress {seen}");
     }
 
+    // Normal publishes one running count across its phases (pool sets, then
+    // every set the swaps score) and ends at fraction 1 with that count. The
+    // total is an estimate up front and is raised if the count passes it, so
+    // it never reads below the count. With no floors every scored set matches.
     [Fact]
-    public void Normal_progress_ends_at_the_full_combination_count()
+    public void Normal_progress_ends_at_one_with_every_scored_set_counted()
     {
         var mods = Enumerable.Range(0, 60).Select(i => TestModules.Mod(parts: (StrengthBoost, i + 1))).ToArray();
         var progress = new OptimizeProgress();
@@ -124,13 +130,14 @@ public class RunModeTests
         var result = ModuleOptimizerEngine.Run(
             Req(mods, new List<int>(), new Dictionary<int, int>(), 5, OptimizeMode.Normal), progress, CancellationToken.None);
 
-        var expected = TestModules.Choose(40, ModuleOptimizerEngine.SlotCount);
+        var poolSets = TestModules.Choose(NormalTuning.Default.PoolSize, ModuleOptimizerEngine.SlotCount);
         Assert.Equal(OptimizeOutcome.Completed, result.Outcome);
         Assert.Equal(OptimizeMode.Normal, result.ModeUsed);
-        Assert.Equal(expected, result.Checked);
-        Assert.Equal(expected, progress.Total);
-        Assert.Equal(expected, progress.Checked);
-        Assert.Equal((int)expected, progress.Matches);
+        Assert.Equal(poolSets, result.Normal!.PoolLeaves);
+        Assert.True(result.Checked > poolSets, $"checked {result.Checked} <= pool sets {poolSets}: no local search ran");
+        Assert.Equal(result.Checked, progress.Checked);
+        Assert.True(progress.Total >= progress.Checked);
+        Assert.Equal((int)result.Checked, progress.Matches);
         Assert.Equal(1f, progress.Fraction01);
         Assert.False(progress.IsExact);
         Assert.Equal(5, result.Combos.Count);

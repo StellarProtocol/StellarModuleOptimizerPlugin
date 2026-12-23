@@ -131,11 +131,13 @@ public class PrefilterMultiAttrTests
 
     // --- Equipped seeds -----------------------------------------------------
     // The worn set (5 x LW5/CF5 = exactly 25/25) is out-ranked in both floor
-    // reservations by single-attr value-6 decoys and in the combined-sum fill
-    // by unfloored crowders, so without seeds it never reaches the pool and
-    // nothing qualifies. Passed as seeds it must be found. A Defend-category
-    // seed (outside the Attack-only mask) that WOULD qualify, and a uuid not in
-    // the inventory, must both be ignored.
+    // reservations by single-attr value-6 decoys and in the value fill by
+    // unfloored crowders. Passed as seeds it must be in the pool and found; a
+    // Defend-category seed (outside the Attack-only mask) that WOULD qualify,
+    // and a uuid not in the inventory, must both be ignored. (Before the
+    // whole-inventory local search this test also asserted that WITHOUT seeds
+    // nothing qualified; now Normal finds the set either way, which is the
+    // point — so that half asserts it is found.)
     [Fact]
     public void Optimize_seeds_put_the_worn_set_in_the_pool_and_respect_the_mask()
     {
@@ -150,33 +152,38 @@ public class PrefilterMultiAttrTests
 
         var targets = new List<int> { LifeWave, CritFocus, IntellectBoost };
         var floors = new Dictionary<int, int> { [LifeWave] = 25, [CritFocus] = 25 };
+        var wornUuids = worn.Select(m => m.Uuid).OrderBy(u => u).ToArray();
 
-        // Without seeds the worn set is excluded from the pool.
-        Assert.Empty(ModuleOptimizerEngine.Optimize(snap, targets, attackOnly, topN: 100, floors));
+        var unseeded = ModuleOptimizerEngine.Optimize(snap, targets, attackOnly, topN: 100, floors);
+        Assert.NotEmpty(unseeded);
+        Assert.Equal(wornUuids, unseeded[0].Modules.Select(m => m.Uuid).OrderBy(u => u));
 
         var seeds = worn.Select(m => m.Uuid).Append(offMaskSeed.Uuid).Append(long.MaxValue).ToList();
-        var combos = ModuleOptimizerEngine.Optimize(snap, targets, attackOnly, topN: 100, floors, seeds);
+        var candidates = snap.Modules.Where(m => m.Category == ModuleCategory.Attack).ToList();
+        var req = new OptimizeRequest(snap.Modules, targets, attackOnly, 100, floors, seeds, OptimizeMode.Normal, 0);
+        var pool = PoolBuilder.Build(candidates, req, NormalTuning.Default);
+        Assert.Equal(wornUuids, pool.Take(5).Select(i => candidates[i].Uuid).OrderBy(u => u));
 
+        var combos = ModuleOptimizerEngine.Optimize(snap, targets, attackOnly, topN: 100, floors, seeds);
         Assert.NotEmpty(combos);
-        Assert.Equal(
-            worn.Select(m => m.Uuid).OrderBy(u => u),
-            combos[0].Modules.Select(m => m.Uuid).OrderBy(u => u));
+        Assert.Equal(wornUuids, combos[0].Modules.Select(m => m.Uuid).OrderBy(u => u));
         Assert.All(combos, c => Assert.DoesNotContain(c.Modules, m => m.Uuid == offMaskSeed.Uuid));
     }
 
-    // Seeds count toward PrefilterCount: 45 seeds still yield a 40-module pool
-    // (every combo of 40 enumerated, none of 41+).
+    // Seeds count toward the pool size: 60 seeds still yield a PoolSize pool,
+    // made of the first PoolSize seeds in the caller's order.
     [Fact]
-    public void Optimize_seeds_never_grow_the_pool_past_prefilter_count()
+    public void Seeds_never_grow_the_pool_past_its_size()
     {
-        var modules = Enumerable.Range(0, 45)
-            .Select(i => TestModules.Mod(parts: (StrengthBoost, i + 1))).ToArray();
+        var modules = Enumerable.Range(0, 60)
+            .Select(i => TestModules.Mod(parts: (StrengthBoost, 1 + i % 10))).ToList();
         var seeds = modules.Select(m => m.Uuid).ToList();
+        var req = new OptimizeRequest(modules, new List<int>(), AllCategories, 10, new Dictionary<int, int>(), seeds,
+            OptimizeMode.Normal, 0);
 
-        var combos = ModuleOptimizerEngine.Optimize(
-            TestModules.Snap(modules), new List<int>(), AllCategories, topN: 1_000_000,
-            minSums: null, seedUuids: seeds);
+        var pool = PoolBuilder.Build(modules, req, NormalTuning.Default);
 
-        Assert.Equal(TestModules.Choose(40, ModuleOptimizerEngine.SlotCount), combos.Count);
+        Assert.Equal(NormalTuning.Default.PoolSize, pool.Count);
+        Assert.Equal(Enumerable.Range(0, NormalTuning.Default.PoolSize), pool);
     }
 }

@@ -16,14 +16,28 @@ public sealed partial class Plugin
     // One line per finished search (worker result, logged on the main thread): the mode asked for vs the mode that
     // produced the list (Normal after a fallback), how it ended, combinations checked, and the whole call's time.
     // ExactNoFloorsFellBack is reported HERE only — the player sees normal results with no extra text.
+    // A Normal run adds its phases (see NormalSearch): candidates after the category mask, pool size + sets enumerated,
+    // local-search starts / sets scored / improving moves, the whole-inventory polish (sets / improvements), the time
+    // per phase, and the top score — enough to judge from one in-game line whether Normal had to work for its answer.
     private void LogOptimize(OptimizeResult result, bool exactRequested, int moduleCount)
     {
         if (!StellarDiagnostics.IsEnabled) return;
-        _services.Log.Info(
+        var inv = CultureInfo.InvariantCulture;
+        var line =
             $"[ModuleOptimizer] optimize: requested={(exactRequested ? "Exact" : "Normal")} used={result.ModeUsed} "
-            + $"outcome={result.Outcome} checked={result.Checked.ToString(CultureInfo.InvariantCulture)} "
+            + $"outcome={result.Outcome} checked={result.Checked.ToString(inv)} "
             + $"modules={moduleCount} combos={result.Combos.Count} "
-            + $"elapsed={(result.ElapsedSeconds * 1000d).ToString("F1", CultureInfo.InvariantCulture)}ms");
+            + $"top={(result.Combos.Count > 0 ? result.Combos[0].Score.ToString(inv) : "-")} "
+            + $"elapsed={(result.ElapsedSeconds * 1000d).ToString("F1", inv)}ms";
+        if (result.Normal is { } n)
+        {
+            line += $" | candidates={n.Candidates.ToString(inv)} pool={n.PoolSize.ToString(inv)} "
+                + $"poolSets={n.PoolLeaves.ToString(inv)} starts={n.Starts.ToString(inv)} "
+                + $"swapSets={n.SwapEvals.ToString(inv)} improved={n.Improvements.ToString(inv)} "
+                + $"polishSets={n.PolishEvals.ToString(inv)} polishImproved={n.PolishImprovements.ToString(inv)} "
+                + $"ms(pool/climb/polish)={n.PoolMs.ToString("F0", inv)}/{n.SwapMs.ToString("F0", inv)}/{n.PolishMs.ToString("F0", inv)}";
+        }
+        _services.Log.Info(line);
     }
 
     private void LogApplyStart(int comboIndex, int stepCount)

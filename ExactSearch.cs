@@ -10,9 +10,9 @@ namespace Stellar.ModuleOptimizer;
 /// <summary>
 /// Exact mode of <see cref="ModuleOptimizerEngine.Run"/>: finds the true
 /// top-N (by combat power) of EVERY floor-meeting 5-combination of the
-/// category-filtered inventory, instead of only those inside Normal's
-/// 40-module pool. A pool can miss sets made of mid-value multi-attr modules;
-/// this cannot.
+/// category-filtered inventory. Normal (pool + local search, see
+/// <see cref="NormalSearch"/>) is a heuristic that matches a full search on
+/// every case we test; this is the proof, at the price of minutes on loose floors.
 ///
 /// Depth-first over the modules sorted by combined target-attr sum desc
 /// (Uuid desc tiebreak), picking indices in increasing order, so leaves are

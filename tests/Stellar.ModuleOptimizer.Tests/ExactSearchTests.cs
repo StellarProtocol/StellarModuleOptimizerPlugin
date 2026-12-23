@@ -12,9 +12,9 @@ namespace Stellar.ModuleOptimizer.Tests;
 
 /// <summary>
 /// Exact mode of <see cref="ModuleOptimizerEngine.Run"/>: a floor-pruned
-/// depth-first search over EVERY category-filtered module (no 40-module pool),
+/// depth-first search over EVERY category-filtered module (no candidate pool),
 /// keeping the top-N by combat power. Checked against a brute-force reference,
-/// against a case the Normal pool provably misses, and for its timing on a
+/// against a case the old Normal pool provably missed, and for its timing on a
 /// realistic-size inventory.
 /// </summary>
 public class ExactSearchTests
@@ -54,15 +54,17 @@ public class ExactSearchTests
         Assert.Equal(result.Checked, progress.Checked);
     }
 
-    // The 40-module pool = 20 floor reservations (top-10 per floored attr) +
-    // 20 by combined target sum. 12 single-attr decoys per floored attr (value
-    // 5) out-rank the hidden modules (4/4) in both floor rankings, and 25
-    // crowders (unfloored target, value 100) out-rank them in the combined
-    // fill, so the hidden set never enters the pool and Normal finds nothing.
-    // No pool combo can qualify: a decoys need a+b=5 with 5a>=20 AND 5b>=20.
-    // Exact searches everything and finds the one qualifying set.
+    // The case the OLD Normal pool (40 = 20 floor reservations + 20 by
+    // combined target sum) provably missed: 12 single-attr decoys per floored
+    // attr (value 5) out-ranked the hidden modules (4/4) in both floor
+    // rankings, and 25 crowders (unfloored target, value 100) out-ranked them
+    // in the combined fill, so the hidden set never entered the pool and
+    // Normal returned nothing. No decoy set can qualify: a decoys need a+b=5
+    // with 5a>=20 AND 5b>=20. Exact searches everything and finds the one
+    // qualifying set — and now so does Normal, whose swaps reach the whole
+    // inventory (this test used to assert Normal came back empty).
     [Fact]
-    public void Exact_finds_a_set_the_normal_40_pool_misses()
+    public void Exact_and_normal_find_a_set_the_old_40_pool_missed()
     {
         const int attrA = LifeWave, attrB = CritFocus, crowdAttr = IntellectBoost;
         var hidden = Enumerable.Range(0, 5)
@@ -74,19 +76,18 @@ public class ExactSearchTests
         var targets = new[] { attrA, attrB, crowdAttr };
         var floors = new Dictionary<int, int> { [attrA] = 20, [attrB] = 20 };
 
-        var normal = ModuleOptimizerEngine.Run(
-            Req(all, targets, floors, 100, OptimizeMode.Normal), new OptimizeProgress(), CancellationToken.None);
-        Assert.Equal(OptimizeOutcome.Completed, normal.Outcome);
-        Assert.Empty(normal.Combos);
-
-        var exact = ModuleOptimizerEngine.Run(
-            Req(all, targets, floors, 100, OptimizeMode.Exact), new OptimizeProgress(), CancellationToken.None);
-        Assert.Equal(OptimizeOutcome.Completed, exact.Outcome);
-        var only = Assert.Single(exact.Combos);
-        Assert.Equal(hidden.Select(m => m.Uuid).OrderBy(u => u), only.Modules.Select(m => m.Uuid).OrderBy(u => u));
-        Assert.Equal(20, only.ProjectedAttrTotals[attrA]);
-        Assert.Equal(20, only.ProjectedAttrTotals[attrB]);
-        Assert.Equal(0, only.ProjectedAttrTotals[crowdAttr]);
+        foreach (var mode in new[] { OptimizeMode.Exact, OptimizeMode.Normal })
+        {
+            var result = ModuleOptimizerEngine.Run(
+                Req(all, targets, floors, 100, mode), new OptimizeProgress(), CancellationToken.None);
+            Assert.Equal(OptimizeOutcome.Completed, result.Outcome);
+            Assert.Equal(mode, result.ModeUsed);
+            var only = Assert.Single(result.Combos);
+            Assert.Equal(hidden.Select(m => m.Uuid).OrderBy(u => u), only.Modules.Select(m => m.Uuid).OrderBy(u => u));
+            Assert.Equal(20, only.ProjectedAttrTotals[attrA]);
+            Assert.Equal(20, only.ProjectedAttrTotals[attrB]);
+            Assert.Equal(0, only.ProjectedAttrTotals[crowdAttr]);
+        }
     }
 
     // Reference: every 5-combo of the inventory, in lexicographic order over

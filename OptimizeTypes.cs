@@ -7,7 +7,7 @@ namespace Stellar.ModuleOptimizer;
 /// <summary>Search strategy for <see cref="ModuleOptimizerEngine.Run"/>.</summary>
 internal enum OptimizeMode
 {
-    /// <summary>Prefilter to a 40-module pool, then brute-force every 5-combo of it.</summary>
+    /// <summary>Every 5-combo of a score-aware pool, then swap-based local search over the whole inventory.</summary>
     Normal,
 
     /// <summary>
@@ -60,7 +60,50 @@ internal sealed record OptimizeResult(
     OptimizeOutcome Outcome,
     long Checked,
     double ElapsedSeconds,
-    OptimizeMode ModeUsed);
+    OptimizeMode ModeUsed)
+{
+    /// <summary>Per-phase counters of the Normal search that produced the list (null for Exact / cancelled).</summary>
+    public NormalStats? Normal { get; init; }
+}
+
+/// <summary>
+/// Knobs of <see cref="NormalSearch"/>. <see cref="Default"/> is what ships; the proof tests also run a scaled-down
+/// set (a pool far smaller than the inventory) so the local search, not the pool, has to find the best set.
+/// Default measured on a synthetic 1,900-module inventory, all 1,900 in the mask (Release, one core):
+/// ~0.4-0.55 s with floors, ~1.0 s without (the whole-inventory pair polish is ~2/3 of that); a one-category mask
+/// (~1/3 of the bag) is several times faster — the polish grows with n², the climbs with n.
+/// </summary>
+internal sealed record NormalTuning(
+    int PoolSize,         // modules whose every 5-combination is enumerated
+    int AttrReserve,      // best carriers of EVERY attr present, reserved in the pool
+    int StartCount,       // best distinct pool combos the local search starts from
+    int ShortlistSize,    // modules tried in pairs when no single swap improves
+    int PolishCount,      // best local optima polished with pair swaps reaching the WHOLE inventory
+    int PolishWidth,      // polish: first incoming module from this many best single-swap candidates
+                          // (WholeInventory = every pair), second from anywhere
+    int FocusLevel = 2)   // focus starts: 0 none, 1 one per attr, 2 also one per attr pair
+{
+    /// <summary><see cref="PolishWidth"/> meaning "every pair of the inventory".</summary>
+    internal const int WholeInventory = int.MaxValue;
+
+    internal static readonly NormalTuning Default = new(
+        PoolSize: 48, AttrReserve: 3, StartCount: 24, ShortlistSize: 32, PolishCount: 2, PolishWidth: WholeInventory);
+}
+
+
+/// <summary>What a Normal search did, per phase — logged on one line by <c>LogOptimize</c>.</summary>
+internal sealed record NormalStats(
+    int Candidates,
+    int PoolSize,
+    long PoolLeaves,
+    int Starts,
+    long SwapEvals,
+    int Improvements,
+    long PolishEvals,
+    int PolishImprovements,
+    double PoolMs,
+    double SwapMs,
+    double PolishMs);
 
 /// <summary>
 /// Live progress of a run: written by the worker thread in batches, read by
@@ -80,14 +123,18 @@ internal sealed class OptimizeProgress
     /// <summary>Combinations (5-module leaves) examined so far in the current phase.</summary>
     public long Checked => Volatile.Read(ref _checked);
 
-    /// <summary>Normal: C(pool, 5). Exact: -1 (unknown up front).</summary>
+    /// <summary>
+    /// Normal: C(pool, 5) plus an estimate of the sets the swaps will score (raised if the count passes it).
+    /// Exact: -1 (unknown up front).
+    /// </summary>
     public long Total => Volatile.Read(ref _total);
 
     /// <summary>Combinations that met every floor so far in the current phase.</summary>
     public int Matches => Volatile.Read(ref _matches);
 
     /// <summary>
-    /// 0..1. Normal: Checked / Total. Exact: share of the unpruned search space
+    /// 0..1. Normal: by phase (pool 0-0.5 by sets enumerated, climbs 0.5-0.8 by starts done, then polish +
+    /// harvest). Exact: share of the unpruned search space
     /// already finished, counted per first-pick branch (an estimate — pruned
     /// branches finish instantly, so it moves in uneven steps).
     /// </summary>
@@ -106,9 +153,13 @@ internal sealed class OptimizeProgress
         Volatile.Write(ref _isExact, isExact ? 1 : 0);
     }
 
-    /// <summary>Publishes a batch of worker-side counters.</summary>
+    /// <summary>
+    /// Publishes a batch of worker-side counters. Normal's total is an estimate (local search stops when nothing
+    /// improves), so a count past it raises the total instead of showing "120 / 100".
+    /// </summary>
     internal void Report(long checkedCount, int matches, float fraction01)
     {
+        if (checkedCount > Volatile.Read(ref _total) && Volatile.Read(ref _total) >= 0) Volatile.Write(ref _total, checkedCount);
         Volatile.Write(ref _checked, checkedCount);
         Volatile.Write(ref _matches, matches);
         Volatile.Write(ref _fraction, fraction01);

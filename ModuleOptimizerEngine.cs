@@ -33,16 +33,12 @@ internal sealed class ModuleCombo
 /// Selection logic for the optimizer, ported from StarResonanceAutoMod. Scoring
 /// is the combat-power model in <see cref="CombatPower"/>: threshold-based on
 /// per-attribute SUMS, so it is NOT separable — the best 5-subset is not the 5
-/// best individual modules. We therefore prefilter to a small candidate pool
-/// (mirroring AutoMod's <c>_prefilter_modules_by_total_scores</c>, extended with
-/// caller seeds (the worn set) and a capped, multi-attr-aware per-floor
-/// reservation — see <see cref="PoolBuilder.Prefilter"/> — so a scarce floored attr
-/// (AutoMod's <c>-mas</c>; see <see cref="MeetsMinSums"/>) can't be starved out
-/// by an unrelated target attr dominating the combined ranking, while modules
-/// carrying SEVERAL target attrs still get in) and then brute-force every
-/// SlotCount-combination of that pool, scoring each by combat power.
-/// C(<see cref="PoolBuilder.PrefilterCount"/>=40, 5) = 658,008 combos — still trivial on a
-/// click. <see cref="Run"/> is the worker-thread entry point (progress,
+/// best individual modules. Normal mode (<see cref="NormalSearch"/>) brute-forces
+/// a score-aware pool (<see cref="PoolBuilder"/>: the worn set, floor carriers,
+/// the best carriers of every attr, then the highest-value modules), then runs
+/// swap-based local search over the WHOLE inventory from the best pool sets —
+/// matching a full search on every synthetic case we test against.
+/// <see cref="Run"/> is the worker-thread entry point (progress,
 /// cancellation, and the opt-in floor-pruned <see cref="ExactSearch"/> over the
 /// whole inventory); <see cref="Optimize"/> is its synchronous Normal wrapper.
 ///
@@ -54,22 +50,17 @@ internal static class ModuleOptimizerEngine
     internal const int SlotCount = 5;
 
     /// <summary>
-    /// Runs the optimizer: filter by category mask, prefilter to at most
-    /// <see cref="PoolBuilder.PrefilterCount"/> candidates — <paramref name="seedUuids"/>
-    /// first, then a capped round-robin reservation per floored attr in
-    /// <paramref name="minSums"/>, then the rest by summed target-attr value
-    /// (see <see cref="PoolBuilder.Prefilter"/>) — enumerate all SlotCount-combinations of
-    /// that pool, drop any that fail the min-attr-sum floors, score the
-    /// survivors by combat power, and return the top <paramref name="topN"/> by
-    /// score (desc, stable). An empty list means either too few candidates or no
-    /// combo cleared the floors.
+    /// Runs the optimizer in Normal mode (<see cref="NormalSearch"/>): filter by
+    /// category mask, drop sets that fail the min-attr-sum floors, and return
+    /// the top <paramref name="topN"/> distinct sets by combat power (desc;
+    /// ties in discovery order). An empty list means either too few candidates
+    /// or no set cleared the floors.
     /// </summary>
     /// <param name="seedUuids">
     /// Modules always placed in the pool (the caller passes the currently
     /// equipped set), so a worn set that already clears the floors can never be
     /// reported as impossible. Uuids missing from the inventory or outside
-    /// <paramref name="categoryMask"/> are ignored; seeds count toward
-    /// PrefilterCount.
+    /// <paramref name="categoryMask"/> are ignored; seeds count toward the pool size.
     /// </param>
     internal static List<ModuleCombo> Optimize(
         ModuleSnapshot inventory,
@@ -92,14 +83,16 @@ internal static class ModuleOptimizerEngine
     /// Thread-safe, UnityEngine-free entry point, built to run on a worker
     /// thread: it only reads <paramref name="req"/> and writes
     /// <paramref name="progress"/> (Volatile, in batches) while the UI thread
-    /// polls it. Normal mode is the <see cref="Optimize"/> algorithm. Exact
+    /// polls it. Normal mode is <see cref="NormalSearch"/>. Exact
     /// mode (see <see cref="ExactSearch"/>) searches every category-filtered
     /// module, falling back to Normal when there are no floors to prune on or
     /// when it runs past <see cref="OptimizeRequest.ExactTimeLimitSeconds"/>.
     /// A cancelled <paramref name="ct"/> ends either phase within a few ms with
     /// <see cref="OptimizeOutcome.Cancelled"/> and an empty list.
     /// </summary>
-    internal static OptimizeResult Run(OptimizeRequest req, OptimizeProgress progress, CancellationToken ct)
+    /// <param name="tuning">Normal-mode knobs; null = <see cref="NormalTuning.Default"/> (tests pass a scaled-down set).</param>
+    internal static OptimizeResult Run(OptimizeRequest req, OptimizeProgress progress, CancellationToken ct,
+        NormalTuning? tuning = null)
     {
         var started = Stopwatch.GetTimestamp();
         if (ct.IsCancellationRequested) return Cancelled(started, req.Mode, checkedCount: 0);
@@ -133,11 +126,7 @@ internal static class ModuleOptimizerEngine
             return new OptimizeResult(new List<ModuleCombo>(), outcome, 0, ElapsedSeconds(started), OptimizeMode.Normal);
         }
 
-        var pool = PoolBuilder.Prefilter(candidates, req.TargetIds, PoolBuilder.PrefilterCount, req.MinSums, req.SeedUuids);
-        var combos = EnumerateTopCombos(pool, req, progress, ct, out var checkedCount);
-        return combos is null
-            ? Cancelled(started, OptimizeMode.Normal, checkedCount)
-            : new OptimizeResult(combos, outcome, checkedCount, ElapsedSeconds(started), OptimizeMode.Normal);
+        return NormalSearch.Run(candidates, req, progress, ct, started, outcome, tuning ?? NormalTuning.Default);
     }
 
     // checkedCount = leaves the cancelled phase had examined, so the log shows the real work done (it used to be a
@@ -160,67 +149,6 @@ internal static class ModuleOptimizerEngine
 
     private static bool CategoryInMask(ModuleCategory category, int mask)
         => (mask & (1 << ((int)category - 1))) != 0;
-
-    // Leaves between progress publishes / cancellation checks. 4096 leaves is
-    // well under a millisecond, so Cancel reacts at once while the Volatile
-    // writes stay off the per-leaf path.
-    private const int ProgressMask = 4096 - 1;
-
-    // Enumerate every SlotCount-combination of the prefiltered pool via an
-    // iterative lexicographic index array (the slot count lives in exactly one
-    // constant). Each leaf adds its modules into the ComboEvaluator's running
-    // per-slot sums, gates on the floors, scores the survivors and removes them
-    // again — no per-leaf Dictionary or ModuleCombo. TopComboCollector keeps
-    // the best topN with ties in enumeration order (index-ascending over the
-    // pool), the same order the old collect-all + stable OrderByDescending
-    // produced. Returns null when cancelled (checkedCount = the leaves examined so far).
-    private static List<ModuleCombo>? EnumerateTopCombos(
-        List<ModuleInfo> pool, OptimizeRequest req, OptimizeProgress progress,
-        CancellationToken ct, out long checkedCount)
-    {
-        var n = pool.Count;
-        var k = SlotCount;
-        var total = Choose(n, k);
-        progress.Begin(total, isExact: false);
-
-        var eval = new ComboEvaluator(pool, req.TargetIds, req.MinSums);
-        var top = new TopComboCollector(req.TopN, k, eval.TargetIds.Length);
-        var idx = new int[k];
-        for (var i = 0; i < k; i++) idx[i] = i;
-        long leaves = 0;
-        long matches = 0;
-        checkedCount = 0;
-
-        while (true)
-        {
-            if ((leaves & ProgressMask) == 0)
-            {
-                if (ct.IsCancellationRequested) { checkedCount = leaves; return null; }
-                progress.Report(leaves, ClampToInt(matches), (float)((double)leaves / total));
-            }
-
-            for (var i = 0; i < k; i++) eval.Add(idx[i]);
-            if (eval.MeetsFloors())
-            {
-                matches++;
-                top.Offer(eval.Score(), idx, eval);
-            }
-            for (var i = 0; i < k; i++) eval.Remove(idx[i]);
-            leaves++;
-
-            // Advance to the next lexicographic combination; done when the
-            // leftmost index can no longer move.
-            var pos = k - 1;
-            while (pos >= 0 && idx[pos] == n - k + pos) pos--;
-            if (pos < 0) break;
-            idx[pos]++;
-            for (var i = pos + 1; i < k; i++) idx[i] = idx[i - 1] + 1;
-        }
-
-        progress.Report(leaves, ClampToInt(matches), 1f);
-        checkedCount = leaves;
-        return top.ToCombos(pool, eval.TargetIds);
-    }
 
     internal static int ClampToInt(long value) => value > int.MaxValue ? int.MaxValue : (int)value;
 

@@ -46,51 +46,43 @@ public class PrefilterFloorTests
     }
 
     // --- Test 2: no-floor parity --------------------------------------------
-    // With no floored attrs, the reservation step must contribute nothing, so
-    // the pool must be byte-identical to the pre-fix "combined-sum desc,
-    // Uuid desc, take PrefilterCount" ranking — for BOTH null and all-zero
-    // minSums maps. n=41 is the minimal pool exceeding the (private)
-    // PrefilterCount=40, so the Take(40) boundary is actually exercised: the
-    // expected pool, computed by hand from the ranking rule, is every module
-    // except the single lowest-value one (index 0, value 1).
+    // With no floored attrs the floor reservation must contribute nothing, so
+    // a null and an all-zero minSums map build the SAME pool and return the
+    // same list. n = PoolSize + 1 exercises the size boundary: the attr
+    // reservations take the best carriers of A and B and the value fill the
+    // rest, so the pool is every module except the single lowest-value one
+    // (index 0, value 1) — no ties, so the Uuid tiebreak is never exercised.
+    // (Before the score-aware pool this pinned the old 40-module, target-sum
+    // ranking and checked that all C(40,5) sets came back.)
     [Fact]
-    public void Optimize_no_floors_matches_hand_computed_prefix_pool_for_null_and_allzero()
+    public void Optimize_no_floors_matches_hand_computed_pool_for_null_and_allzero()
     {
         const int attrA = 8101;
         const int attrB = 8102;
-        const int n = 41; // PrefilterCount(40) + 1: exercises the Take(40) boundary drop
+        var n = NormalTuning.Default.PoolSize + 1;
 
         var modules = Enumerable.Range(0, n)
             .Select(i => TestModules.Mod(parts: (i % 2 == 0 ? attrA : attrB, i + 1)))
-            .ToArray();
-        // Hand-computed expected pool: top 40 by (own) value, i.e. every module
-        // except the single lowest-value one (index 0, value 1) — no ties, so
-        // the Uuid tiebreak is never exercised here.
+            .ToList();
         var expectedPoolUuids = modules.Skip(1).Select(m => m.Uuid).ToHashSet();
-
         var targets = new List<int> { attrA, attrB };
-        var snap = TestModules.Snap(modules);
-        var expectedComboCount = TestModules.Choose(40, ModuleOptimizerEngine.SlotCount);
+        var allZero = new Dictionary<int, int> { [attrA] = 0, [attrB] = 0 };
 
-        var combosNull = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 700_000, minSums: null);
-        var combosAllZero = ModuleOptimizerEngine.Optimize(
-            snap, targets, AllCategories, topN: 700_000,
-            minSums: new Dictionary<int, int> { [attrA] = 0, [attrB] = 0 });
+        OptimizeRequest Req(Dictionary<int, int> floors)
+            => new(modules, targets, AllCategories, 50, floors, System.Array.Empty<long>(), OptimizeMode.Normal, 0);
+        var poolNull = PoolBuilder.Build(modules, Req(new Dictionary<int, int>()), NormalTuning.Default);
+        var poolAllZero = PoolBuilder.Build(modules, Req(allZero), NormalTuning.Default);
 
-        Assert.Equal(expectedComboCount, combosNull.Count);
-        Assert.Equal(expectedComboCount, combosAllZero.Count);
+        Assert.Equal(poolNull, poolAllZero);
+        Assert.Equal(expectedPoolUuids, poolNull.Select(i => modules[i].Uuid).ToHashSet());
 
-        var actualPoolFromNull = combosNull.SelectMany(c => c.Modules).Select(m => m.Uuid).ToHashSet();
-        var actualPoolFromAllZero = combosAllZero.SelectMany(c => c.Modules).Select(m => m.Uuid).ToHashSet();
-        Assert.Equal(expectedPoolUuids, actualPoolFromNull);
-        Assert.Equal(expectedPoolUuids, actualPoolFromAllZero);
-
-        // Same pool + same (untouched) scoring code => identical order too.
-        var orderedKeysNull = combosNull
-            .Select(c => string.Join(",", c.Modules.Select(m => m.Uuid))).ToList();
-        var orderedKeysAllZero = combosAllZero
-            .Select(c => string.Join(",", c.Modules.Select(m => m.Uuid))).ToList();
-        Assert.Equal(orderedKeysNull, orderedKeysAllZero);
+        var snap = TestModules.Snap(modules.ToArray());
+        var combosNull = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 50, minSums: null);
+        var combosAllZero = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 50, minSums: allZero);
+        Assert.Equal(50, combosNull.Count);
+        Assert.Equal(
+            combosNull.Select(c => string.Join(",", c.Modules.Select(m => m.Uuid))),
+            combosAllZero.Select(c => string.Join(",", c.Modules.Select(m => m.Uuid))));
     }
 
     // --- Test 3: two floored attrs ------------------------------------------

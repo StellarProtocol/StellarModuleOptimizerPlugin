@@ -16,10 +16,12 @@ namespace Stellar.ModuleOptimizer;
 ///
 /// The threshold power and the grand total are kept RUNNING as well: Add and
 /// Remove adjust them for the (at most 3) slots a module touches, so
-/// <see cref="Score"/> is O(1) instead of a walk over every attr slot. A
-/// leaf then costs a few array ops whatever the attr count — this is what
-/// lets Normal enumerate a bigger pool and run local search over the whole
-/// inventory inside the same time budget.
+/// <see cref="Score"/> is O(1) instead of a walk over every attr slot. The
+/// read-only <see cref="ScoreWith"/> / <see cref="MeetsFloorsWith"/> answer
+/// "what if this module were added" without writing anything, which is how
+/// the search loops score their innermost pick (about half the cost of
+/// Add + Score + Remove). Together these let Normal enumerate a bigger pool
+/// and run local search over the whole inventory inside the same budget.
 ///
 /// Must stay result-identical to <see cref="CombatPower.Score"/> and
 /// <see cref="ModuleOptimizerEngine.MeetsMinSums"/>; pinned by
@@ -41,11 +43,16 @@ internal sealed class ComboEvaluator
     private static readonly int LadderLen = LadderTop + 1;
     private static readonly int[] Ladder = BuildLadder();
 
-    private readonly int[] _partStart;   // module m's parts are [_partStart[m], _partStart[m+1])
+    // Module m's parts are [_partStart[m], _partStart[m+1]). Parts of one
+    // module on the SAME attr are merged into one entry at build time (sums
+    // are identical), so ScoreWith can read each slot's sum once.
+    private readonly int[] _partStart;
     private readonly int[] _partSlot;
     private readonly int[] _partValue;
-    private readonly int[] _slotLadder;  // 0 (basic) or LadderLen (special) per slot
-    private readonly int[] _sums;        // running per-slot sum of the picked modules
+    private readonly int[] _partLadder;  // 0 (basic) or LadderLen (special), per part
+    private readonly int[] _sums;        // running per-slot sum; the last slot is a never-touched 0
+    private readonly int[] _modFloor;    // _modFloor[m * F + f] = module m's value in floor f's attr
+    private readonly int[] _floorRead;   // slot each floor reads (the 0 slot for a non-target floor)
     private int _thresholdPower;         // running Σ ladder(sum) over all slots
     private int _total;                  // running grand total of every part value
 
@@ -80,8 +87,8 @@ internal sealed class ComboEvaluator
         var partCount = 0;
         foreach (var module in modules) partCount += module.Parts.Count;
         _partStart = new int[modules.Count + 1];
-        _partSlot = new int[partCount];
-        _partValue = new int[partCount];
+        var partSlot = new int[partCount];
+        var partValue = new int[partCount];
         var p = 0;
         for (var m = 0; m < modules.Count; m++)
         {
@@ -93,16 +100,28 @@ internal sealed class ComboEvaluator
                     slot = slotOf.Count;
                     slotOf[part.AttrId] = slot;
                 }
-                _partSlot[p] = slot;
-                _partValue[p] = part.Value;
+                var merged = false;
+                for (var q = _partStart[m]; q < p && !merged; q++)
+                {
+                    if (partSlot[q] != slot) continue;
+                    partValue[q] += part.Value;
+                    merged = true;
+                }
+                if (merged) continue;
+                partSlot[p] = slot;
+                partValue[p] = part.Value;
                 p++;
             }
         }
         _partStart[modules.Count] = p;
+        _partSlot = partSlot[..p];
+        _partValue = partValue[..p];
 
-        _sums = new int[slotOf.Count];
-        _slotLadder = new int[slotOf.Count];
-        foreach (var kv in slotOf) _slotLadder[kv.Value] = CombatPower.SpecialAttrIds.Contains(kv.Key) ? LadderLen : 0;
+        var zeroSlot = slotOf.Count;
+        _sums = new int[zeroSlot + 1];
+        var slotLadder = new int[zeroSlot];
+        foreach (var kv in slotOf) slotLadder[kv.Value] = CombatPower.SpecialAttrIds.Contains(kv.Key) ? LadderLen : 0;
+        _partLadder = _partSlot.Select(slot => slotLadder[slot]).ToArray();
 
         TargetIds = targets.ToArray();
         TargetSlots = targets.Select(id => slotOf[id]).ToArray();
@@ -112,11 +131,18 @@ internal sealed class ComboEvaluator
             : minSums.Where(kv => kv.Value > 0).OrderBy(kv => kv.Key).ToArray();
         FloorSlots = new int[floors.Length];
         FloorValues = new int[floors.Length];
+        _floorRead = new int[floors.Length];
         var targetSet = new HashSet<int>(targets);
         for (var f = 0; f < floors.Length; f++)
         {
             FloorSlots[f] = targetSet.Contains(floors[f].Key) ? slotOf[floors[f].Key] : -1;
             FloorValues[f] = floors[f].Value;
+            _floorRead[f] = FloorSlots[f] < 0 ? zeroSlot : FloorSlots[f];
+        }
+        _modFloor = new int[modules.Count * floors.Length];
+        for (var m = 0; m < modules.Count; m++)
+        {
+            for (var f = 0; f < floors.Length; f++) _modFloor[m * floors.Length + f] = ValueAt(m, FloorSlots[f]);
         }
     }
 
@@ -139,11 +165,12 @@ internal sealed class ComboEvaluator
 
     internal void Add(int module)
     {
-        for (var p = _partStart[module]; p < _partStart[module + 1]; p++)
+        var end = _partStart[module + 1];
+        for (var p = _partStart[module]; p < end; p++)
         {
             var s = _partSlot[p];
             var v = _partValue[p];
-            var ladder = _slotLadder[s];
+            var ladder = _partLadder[p];
             var before = _sums[s];
             var after = before + v;
             _sums[s] = after;
@@ -154,11 +181,12 @@ internal sealed class ComboEvaluator
 
     internal void Remove(int module)
     {
-        for (var p = _partStart[module]; p < _partStart[module + 1]; p++)
+        var end = _partStart[module + 1];
+        for (var p = _partStart[module]; p < end; p++)
         {
             var s = _partSlot[p];
             var v = _partValue[p];
-            var ladder = _slotLadder[s];
+            var ladder = _partLadder[p];
             var before = _sums[s];
             var after = before - v;
             _sums[s] = after;
@@ -170,11 +198,38 @@ internal sealed class ComboEvaluator
     /// <summary>MeetsMinSums over the current picks.</summary>
     internal bool MeetsFloors()
     {
-        for (var f = 0; f < FloorSlots.Length; f++)
+        for (var f = 0; f < _floorRead.Length; f++)
         {
-            if (SumAt(FloorSlots[f]) < FloorValues[f]) return false;
+            if (_sums[_floorRead[f]] < FloorValues[f]) return false;
         }
         return true;
+    }
+
+    /// <summary>MeetsMinSums over the current picks plus <paramref name="module"/> (nothing is written).</summary>
+    internal bool MeetsFloorsWith(int module)
+    {
+        var row = module * _floorRead.Length;
+        for (var f = 0; f < _floorRead.Length; f++)
+        {
+            if (_sums[_floorRead[f]] + _modFloor[row + f] < FloorValues[f]) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Summed floor shortfall over the current picks plus <paramref name="module"/>
+    /// (-1 = none): 0 means every floor is met.
+    /// </summary>
+    internal int DeficitWith(int module)
+    {
+        var deficit = 0;
+        var row = module < 0 ? -1 : module * _floorRead.Length;
+        for (var f = 0; f < _floorRead.Length; f++)
+        {
+            var need = FloorValues[f] - _sums[_floorRead[f]] - (row < 0 ? 0 : _modFloor[row + f]);
+            if (need > 0) deficit += need;
+        }
+        return deficit;
     }
 
     /// <summary>
@@ -182,11 +237,27 @@ internal sealed class ComboEvaluator
     /// power and grand total (a slot whose sum is 0 contributes 0 to both, as
     /// in CombatPower.Score).
     /// </summary>
-    internal int Score()
+    internal int Score() => _thresholdPower + TotalPower(_total);
+
+    /// <summary>
+    /// <see cref="Score"/> as if <paramref name="module"/> were added, without
+    /// adding it. Exact because a module's parts touch distinct slots (merged
+    /// at build time).
+    /// </summary>
+    internal int ScoreWith(int module)
     {
+        var power = _thresholdPower;
         var total = _total;
-        var totalPower = total >= 0 && total < TotalAward.Length ? TotalAward[total] : 0;
-        return _thresholdPower + totalPower;
+        var end = _partStart[module + 1];
+        for (var p = _partStart[module]; p < end; p++)
+        {
+            var v = _partValue[p];
+            var ladder = _partLadder[p];
+            var before = _sums[_partSlot[p]];
+            power += Ladder[ladder + Rung(before + v)] - Ladder[ladder + Rung(before)];
+            total += v;
+        }
+        return power + TotalPower(total);
     }
 
     /// <summary>Copies the current target totals into <paramref name="dest"/> at <paramref name="offset"/>.</summary>
@@ -194,6 +265,8 @@ internal sealed class ComboEvaluator
     {
         for (var t = 0; t < TargetSlots.Length; t++) dest[offset + t] = _sums[TargetSlots[t]];
     }
+
+    private static int TotalPower(int total) => (uint)total < (uint)TotalAward.Length ? TotalAward[total] : 0;
 
     // Sum → ladder index: below 0 reads as 0, at or above the top threshold
     // as the top (LevelFor is 6 for every sum >= 20).
