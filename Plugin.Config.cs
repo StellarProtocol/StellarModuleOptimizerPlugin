@@ -67,8 +67,8 @@ public sealed partial class Plugin
 
     private void OnConfigChanged(string sectionName)
     {
-        // search.exact / search.exact_time_limit_s have no UI: an external edit applies to the NEXT Optimize (a run
-        // in flight keeps the mode and limit it was started with).
+        // search.exact / exact_time_limit_s / dump_snapshot have no UI: an external edit applies to the NEXT Optimize
+        // (a run in flight keeps the mode and limit it was started with).
         if (sectionName == "search")
         {
             LoadSearchConfig();

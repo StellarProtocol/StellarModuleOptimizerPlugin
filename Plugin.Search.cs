@@ -18,7 +18,9 @@ namespace Stellar.ModuleOptimizer;
 ///
 /// Config (section <c>search</c>, no UI): <c>exact</c> (bool, default false) switches to the floor-pruned exact
 /// search; <c>exact_time_limit_s</c> (int, default 30, clamped 1..600) is how long it may run before Normal runs
-/// instead. Both reload live (<see cref="OnConfigChanged"/>).
+/// instead. <c>dump_snapshot</c> (bool, default false, developer-only) makes every Optimize first write what the
+/// engine receives to <see cref="SnapshotFile.FileName"/> next to the plugin config (on the worker), for the offline
+/// benchmark. All reload live (<see cref="OnConfigChanged"/>).
 /// </summary>
 public sealed partial class Plugin
 {
@@ -29,6 +31,7 @@ public sealed partial class Plugin
 
     private bool _exactSearch;
     private int _exactTimeLimitS = ExactTimeLimitDefault;
+    private bool _dumpSnapshot;
 
     // ---- In-flight run ------------------------------------------------------
     private int _searchGen;
@@ -60,6 +63,7 @@ public sealed partial class Plugin
         _exactSearch = _searchSection.Get<bool>("exact", false);
         _exactTimeLimitS = Math.Clamp(_searchSection.Get<int>("exact_time_limit_s", ExactTimeLimitDefault),
             ExactTimeLimitMin, ExactTimeLimitMax);
+        _dumpSnapshot = _searchSection.Get<bool>("dump_snapshot", false);
     }
 
     private OptimizeBlock CurrentBlock() => OptimizerText.PickBlock(
@@ -103,16 +107,36 @@ public sealed partial class Plugin
         OpenResultsFromSetup();
 
         var token = cts.Token;
+        var dump = _dumpSnapshot;
         // No token on Task.Run itself: a cancel before the worker starts must still post a result, or the UI would
         // stay in CALCULATING. Run() returns a Cancelled outcome on its own within a few ms of a cancel.
         Task.Run(() =>
         {
+            if (dump) DumpSnapshot(request);
             OptimizeResult? result = null;
             Exception? error = null;
             try { result = ModuleOptimizerEngine.Run(request, progress, token); }
             catch (Exception ex) { error = ex; }
             _services.Framework.Post(() => OnSearchFinished(gen, result, error));
         });
+    }
+
+    // Worker thread, before the search: write the request for the offline benchmark (search.dump_snapshot). Only the
+    // log line goes back to the main thread. A failed write is logged and the search runs anyway.
+    private void DumpSnapshot(OptimizeRequest request)
+    {
+        string line;
+        try
+        {
+            var path = SnapshotFile.DefaultPath(typeof(Plugin).Assembly.Location);
+            SnapshotFile.Write(path, request);
+            line = $"[ModuleOptimizer] snapshot: {request.Modules.Count} modules written to {path}";
+        }
+        catch (Exception ex)
+        {
+            line = $"[ModuleOptimizer] snapshot write failed: {ex.Message}";
+        }
+        _services.Framework.Post(() => _services.Log.Info(line));
     }
 
     // Main thread (IFramework.Post).
