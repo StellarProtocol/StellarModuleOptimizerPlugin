@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Stellar.Abstractions.Domain.Inventory;
@@ -32,12 +33,14 @@ internal sealed class ModuleCombo
 /// per-attribute SUMS, so it is NOT separable — the best 5-subset is not the 5
 /// best individual modules. We therefore prefilter to a small candidate pool
 /// (mirroring AutoMod's <c>_prefilter_modules_by_total_scores</c>, extended with
-/// per-floor reservation — see <see cref="Prefilter"/> — so a scarce floored
-/// attr (AutoMod's <c>-mas</c>; see <see cref="MeetsMinSums"/>) can't be starved
-/// out by an unrelated target attr dominating the combined ranking) and then
-/// brute-force every SlotCount-combination of that pool, scoring each by combat
-/// power. C(<see cref="PrefilterCount"/>=40, 5) = 658,008 combos — still trivial
-/// on a click.
+/// caller seeds (the worn set) and a capped, multi-attr-aware per-floor
+/// reservation — see <see cref="Prefilter"/> — so a scarce floored attr
+/// (AutoMod's <c>-mas</c>; see <see cref="MeetsMinSums"/>) can't be starved out
+/// by an unrelated target attr dominating the combined ranking, while modules
+/// carrying SEVERAL target attrs still get in) and then brute-force every
+/// SlotCount-combination of that pool, scoring each by combat power.
+/// C(<see cref="PrefilterCount"/>=40, 5) = 658,008 combos — still trivial on a
+/// click.
 ///
 /// A static, UnityEngine-free type (not a <c>Plugin</c> partial) so the algorithm
 /// is independently unit-testable.
@@ -56,29 +59,46 @@ internal static class ModuleOptimizerEngine
     // floor the inventory can actually reach.
     private const int PrefilterCount = 40;
 
-    // Per floored attr, the top this-many candidates ranked by THAT attr alone
-    // are reserved into the pool ahead of the ordinary combined-sum fill. A
-    // floor can be cleared by at most SlotCount modules, so reserving 10 leaves
-    // slack even after ties/near-misses, while capping worst-case reservation
-    // at FloorReserveCount * (number of floored attrs).
+    // Per floored attr, at most this many candidates (ranked by that attr, then
+    // by their other floored/target attrs) are reserved ahead of the ordinary
+    // combined-sum fill. A floor can be cleared by at most SlotCount modules,
+    // so 10 leaves slack for ties/near-misses. Upper bound only — the total is
+    // further capped by MaxFloorReservations.
     private const int FloorReserveCount = 10;
 
+    // Total floor reservations never exceed half the pool. Without this cap,
+    // 4 floors x FloorReserveCount = 40 = the whole pool, the combined-sum fill
+    // never runs, and the modules carrying SEVERAL target attrs — the only way
+    // to meet demanding multi-attr floors (e.g. 20/20/16/16 from 5 modules),
+    // never top-10 in any single attr — never enter the pool, so "no
+    // combination" is reported for a set the player is wearing.
+    private const int MaxFloorReservations = PrefilterCount / 2;
+
     /// <summary>
-    /// Runs the optimizer: filter by category mask, prefilter to the top
-    /// <see cref="PrefilterCount"/> — reserving room per floored attr in
-    /// <paramref name="minSums"/> before filling the rest by summed target-attr
-    /// value (see <see cref="Prefilter"/>) — enumerate all SlotCount-combinations
-    /// of that pool, drop any that fail the min-attr-sum floors, score the
+    /// Runs the optimizer: filter by category mask, prefilter to at most
+    /// <see cref="PrefilterCount"/> candidates — <paramref name="seedUuids"/>
+    /// first, then a capped round-robin reservation per floored attr in
+    /// <paramref name="minSums"/>, then the rest by summed target-attr value
+    /// (see <see cref="Prefilter"/>) — enumerate all SlotCount-combinations of
+    /// that pool, drop any that fail the min-attr-sum floors, score the
     /// survivors by combat power, and return the top <paramref name="topN"/> by
     /// score (desc, stable). An empty list means either too few candidates or no
     /// combo cleared the floors.
     /// </summary>
+    /// <param name="seedUuids">
+    /// Modules always placed in the pool (the caller passes the currently
+    /// equipped set), so a worn set that already clears the floors can never be
+    /// reported as impossible. Uuids missing from the inventory or outside
+    /// <paramref name="categoryMask"/> are ignored; seeds count toward
+    /// PrefilterCount.
+    /// </param>
     internal static List<ModuleCombo> Optimize(
         ModuleSnapshot inventory,
         IReadOnlyList<int> targetIds,
         int categoryMask,
         int topN,
-        IReadOnlyDictionary<int, int>? minSums = null)
+        IReadOnlyDictionary<int, int>? minSums = null,
+        IReadOnlyCollection<long>? seedUuids = null)
     {
         var candidates = inventory.Modules
             .Where(m => CategoryInMask(m.Category, categoryMask))
@@ -88,82 +108,130 @@ internal static class ModuleOptimizerEngine
             return new List<ModuleCombo>();
         }
 
-        var pool = Prefilter(candidates, targetIds, PrefilterCount, minSums);
+        var pool = Prefilter(candidates, targetIds, PrefilterCount, minSums, seedUuids);
         return EnumerateTopCombos(pool, targetIds, topN, minSums);
     }
 
     private static bool CategoryInMask(ModuleCategory category, int mask)
         => (mask & (1 << ((int)category - 1))) != 0;
 
-    // Two-phase pool build: (1) reserve up to FloorReserveCount candidates per
-    // floored attr — ranked by THAT attr alone — so a scarce floor can never be
-    // starved out by an unrelated target attr dominating the combined ranking;
-    // (2) fill the remaining slots (up to `count` total) by the ordinary
-    // combined-sum-of-target-attrs ranking (or all parts when no targets are
-    // selected — AutoMod's no-target fallback), skipping anything already
-    // reserved. With no floored attrs, step 1 reserves nothing and this is
-    // byte-identical to the pre-fix single-phase ranking. Stable tiebreak by
-    // Uuid throughout so the pool is deterministic.
+    // Three-phase pool build, never exceeding `count`:
+    // (1) seeds — caller-supplied uuids (the worn set) that survived the
+    //     category filter, in the caller's order;
+    // (2) floor reservations (ReserveFloorCandidates), capped at
+    //     MaxFloorReservations so at least half the pool is always left for
+    // (3) the ordinary combined-sum-of-target-attrs fill (or all parts when no
+    //     targets are selected — AutoMod's no-target fallback) — the only
+    //     ranking that rewards modules carrying SEVERAL target attrs —
+    //     skipping anything already in the pool.
+    // With no seeds and no floored attrs, phases 1-2 add nothing and this is
+    // byte-identical to the original single-phase ranking. Uuid desc is the
+    // final tiebreak everywhere so the pool is deterministic. Runs once per
+    // Optimize click (not per frame), so the LINQ here is fine; the hot path is
+    // EnumerateTopCombos.
     private static List<ModuleInfo> Prefilter(
         List<ModuleInfo> candidates, IReadOnlyList<int> targetIds, int count,
-        IReadOnlyDictionary<int, int>? minSums)
+        IReadOnlyDictionary<int, int>? minSums, IReadOnlyCollection<long>? seedUuids)
     {
-        var hasTargets = targetIds.Count > 0;
-        var targetSet = hasTargets ? new HashSet<int>(targetIds) : null;
+        var targetSet = targetIds.Count > 0 ? new HashSet<int>(targetIds) : null;
+        var pool = new List<ModuleInfo>(count);
+        var inPool = new HashSet<long>();
 
-        var pool = ReserveFloorCandidates(candidates, minSums, count);
+        AddSeeds(candidates, seedUuids, count, pool, inPool);
+        ReserveFloorCandidates(candidates, minSums, targetSet,
+            Math.Min(MaxFloorReservations, count - pool.Count), pool, inPool);
+
         var remaining = count - pool.Count;
         if (remaining <= 0) return pool;
 
-        var reservedUuids = pool.Count > 0 ? new HashSet<long>(pool.Select(m => m.Uuid)) : null;
         pool.AddRange(candidates
-            .Where(m => reservedUuids is null || !reservedUuids.Contains(m.Uuid))
+            .Where(m => !inPool.Contains(m.Uuid))
             .OrderByDescending(m => SumForPrefilter(m, targetSet))
             .ThenByDescending(m => m.Uuid)
             .Take(remaining));
-
         return pool;
     }
 
-    // Reserves, per attr with a floor (minSums value > 0), the top
-    // FloorReserveCount candidates carrying a non-zero value for that attr
-    // (ranked desc by that attr's own value, Uuid-desc tiebreak). A module
-    // reserved by two floors counts once. Never returns more than `cap`
-    // entries — defensive against pathological inputs with more floored
-    // attrs than the pool can hold (worst case exercised by task-8's
-    // overflow-guard test: 4 floors * 10 reserves = 40 = the whole pool).
-    private static List<ModuleInfo> ReserveFloorCandidates(
-        List<ModuleInfo> candidates, IReadOnlyDictionary<int, int>? minSums, int cap)
+    // `candidates` is already category-filtered, so a seed outside the mask (or
+    // no longer in the inventory) simply finds no match and is ignored. Seeds
+    // are a handful (the 5 worn modules), so a linear scan per seed beats
+    // building a uuid index over the whole inventory.
+    private static void AddSeeds(
+        List<ModuleInfo> candidates, IReadOnlyCollection<long>? seedUuids, int count,
+        List<ModuleInfo> pool, HashSet<long> inPool)
     {
-        var reserved = new List<ModuleInfo>();
-        if (minSums is null) return reserved;
-
-        var seenUuids = new HashSet<long>();
-        // Ascending attrId: truncation under reservation overflow must not depend on Dictionary insertion order.
-        foreach (var attrId in minSums.Where(kv => kv.Value > 0).Select(kv => kv.Key).OrderBy(id => id))
+        if (seedUuids is null) return;
+        foreach (var uuid in seedUuids)
         {
-            if (reserved.Count >= cap) break;
-
-            var topForAttr = candidates
-                .Where(m => AttrValue(m, attrId) > 0)
-                .OrderByDescending(m => AttrValue(m, attrId))
-                .ThenByDescending(m => m.Uuid)
-                .Take(FloorReserveCount);
-            foreach (var module in topForAttr)
+            if (pool.Count >= count) return;
+            if (inPool.Contains(uuid)) continue;
+            foreach (var module in candidates)
             {
-                if (reserved.Count >= cap) break;
-                if (seenUuids.Add(module.Uuid)) reserved.Add(module);
+                if (module.Uuid != uuid) continue;
+                inPool.Add(uuid);
+                pool.Add(module);
+                break;
             }
         }
-        return reserved;
     }
 
-    private static int SumForPrefilter(ModuleInfo module, HashSet<int>? targetSet)
+    // Floor reservation, round-robin across floored attrs (minSums value > 0;
+    // ascending attrId so truncation never depends on Dictionary insertion
+    // order). Each attr's list holds up to FloorReserveCount candidates carrying
+    // that attr, ranked by: that attr's value desc, then the module's sum over
+    // ALL floored attrs desc, then its combined target-attr sum desc, then Uuid
+    // desc. The tiebreaks matter: many modules tie at the max part value, and
+    // the one that also carries other floored/target attrs is the useful one
+    // (Uuid desc alone ~ "newest item"). Picks are taken rank by rank — 1st of
+    // every attr, then 2nd of every attr, ... — so hitting `cap` truncates
+    // evenly instead of starving the last attr. A pick already in the pool
+    // (a seed, or reserved by another attr) is skipped, not replaced.
+    private static void ReserveFloorCandidates(
+        List<ModuleInfo> candidates, IReadOnlyDictionary<int, int>? minSums,
+        HashSet<int>? targetSet, int cap, List<ModuleInfo> pool, HashSet<long> inPool)
+    {
+        if (minSums is null || cap <= 0) return;
+        var flooredIds = minSums.Where(kv => kv.Value > 0).Select(kv => kv.Key).OrderBy(id => id).ToArray();
+        if (flooredIds.Length == 0) return;
+        var flooredSet = new HashSet<int>(flooredIds);
+
+        var ranked = new List<ModuleInfo>[flooredIds.Length];
+        for (var a = 0; a < flooredIds.Length; a++)
+        {
+            var attrId = flooredIds[a];
+            ranked[a] = candidates
+                .Where(m => AttrValue(m, attrId) > 0)
+                .OrderByDescending(m => AttrValue(m, attrId))
+                .ThenByDescending(m => SumForPrefilter(m, flooredSet))
+                .ThenByDescending(m => SumForPrefilter(m, targetSet))
+                .ThenByDescending(m => m.Uuid)
+                .Take(FloorReserveCount)
+                .ToList();
+        }
+
+        var added = 0;
+        for (var rank = 0; rank < FloorReserveCount; rank++)
+        {
+            foreach (var list in ranked)
+            {
+                if (added >= cap) return;
+                if (rank >= list.Count) continue;
+                var module = list[rank];
+                if (!inPool.Add(module.Uuid)) continue;
+                pool.Add(module);
+                added++;
+            }
+        }
+    }
+
+    // Sum of the module's parts whose attr is in `attrSet` (every part when
+    // `attrSet` is null — the no-target fallback).
+    private static int SumForPrefilter(ModuleInfo module, HashSet<int>? attrSet)
     {
         var sum = 0;
         foreach (var part in module.Parts)
         {
-            if (targetSet is null || targetSet.Contains(part.AttrId)) sum += part.Value;
+            if (attrSet is null || attrSet.Contains(part.AttrId)) sum += part.Value;
         }
         return sum;
     }

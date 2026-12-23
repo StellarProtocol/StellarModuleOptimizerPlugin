@@ -155,15 +155,18 @@ public class PrefilterFloorTests
         Assert.Empty(combos);
     }
 
-    // --- Test 5: reservation overflow guard ----------------------------------
-    // 4 floored attrs x FloorReserveCount(10) reserves = 40 = the whole
-    // PrefilterCount pool, leaving zero fill slots. A 5th, unfloored target
-    // attr carries an enormous value on 5 "decoy" modules that would dominate
-    // the ordinary combined-sum fill ranking if any room were left. Asserts:
-    // no exception/overflow, floors still satisfied, and the decoys never
-    // make it into the pool (because there is no room left to fill).
+    // --- Test 5: reservations can't consume the pool --------------------------
+    // 4 floored attrs x FloorReserveCount(10) = 40 = the whole PrefilterCount
+    // pool if uncapped. A 5th, unfloored target attr carries an enormous value
+    // on 5 "decoy" modules that top the ordinary combined-sum fill ranking.
+    // Reservations are capped at half the pool (round-robin: 5 per attr, the
+    // value-10..6 carriers), so the combined-sum fill always runs and the
+    // decoys DO enter the pool. Asserts: no exception/overflow, floors still
+    // satisfied, and decoys reach the results (the old version of this test
+    // asserted the opposite — the 40-slot reservation that starved multi-attr
+    // modules out of real inventories).
     [Fact]
-    public void Optimize_many_floors_never_overflow_prefilter_pool()
+    public void Optimize_many_floors_reservations_leave_room_for_combined_fill()
     {
         var floorIds = new[] { 9101, 9102, 9103, 9104 };
         var carrierGroups = floorIds
@@ -172,7 +175,7 @@ public class PrefilterFloorTests
                 .ToArray())
             .ToArray();
 
-        const int decoyId = 9105; // unfloored — would dominate the ordinary fill ranking if given room
+        const int decoyId = 9105; // unfloored — tops the ordinary combined-sum fill ranking
         var decoys = Enumerable.Range(0, 5)
             .Select(_ => TestModules.Mod(parts: (decoyId, 100_000)))
             .ToArray();
@@ -183,11 +186,13 @@ public class PrefilterFloorTests
         var targets = new List<int>(floorIds) { decoyId };
         var floors = floorIds.ToDictionary(id => id, _ => 10); // each satisfied by its single value=10 carrier
 
-        var combos = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 1000, floors);
+        var combos = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 700_000, floors);
 
         Assert.NotEmpty(combos);
         var decoyUuids = decoys.Select(m => m.Uuid).ToHashSet();
-        Assert.All(combos, c => Assert.True(c.Modules.All(m => !decoyUuids.Contains(m.Uuid))));
+        // 4 value-10 carriers clear every floor, leaving the 5th slot free —
+        // any decoy in the pool shows up there (topN covers every combo of 40).
+        Assert.Contains(combos.SelectMany(c => c.Modules), m => decoyUuids.Contains(m.Uuid));
         Assert.All(combos, c =>
         {
             foreach (var id in floorIds)
@@ -199,12 +204,14 @@ public class PrefilterFloorTests
 
     // --- Test 6: five-floored overflow + determinism -------------------------
     // 5 floored attrs with 11 carriers each (55 total > PrefilterCount 40), so
-    // ReserveFloorCandidates will overflow: truncation order depends on which
-    // attr is processed last when the cap is hit. Without canonical iteration
-    // (ascending attrId), different insertion orders of the minSums dict would
-    // truncate different attrs, yielding different pools and combos. With
-    // canonical order, the same attr is always truncated, yielding identical
-    // results. Asserts: (a) no exception on both insertion orders; (b) returned
+    // ReserveFloorCandidates hits its MaxFloorReservations(20) cap: round-robin
+    // gives each attr 4 picks and the combined-sum fill takes the other 20.
+    // Whenever the cap lands mid-round, which attr is truncated depends on
+    // iteration order: without canonical iteration (ascending attrId),
+    // different insertion orders of the minSums dict would truncate different
+    // attrs, yielding different pools and combos. With canonical order the
+    // result is identical either way.
+    // Asserts: (a) no exception on both insertion orders; (b) returned
     // combos (if any) satisfy all floors they can satisfy (attrs in the pool);
     // (c) determinism: both insertion orders (ascending then descending attrId)
     // yield identical combo uuid-set sequences.

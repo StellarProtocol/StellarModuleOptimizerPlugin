@@ -80,7 +80,13 @@ public sealed partial class Plugin
     private void RunOptimize(ModuleSnapshot snap)
     {
         var start = _services.Framework.TimeNow;
-        _combos = ModuleOptimizerEngine.Optimize(snap, _targetIds, _categoryMask, _topN, _minSums);
+        // Seed the worn set into the candidate pool: if it already clears the
+        // floors, the optimizer must never report "no combination". Fresh read
+        // (not the cached _equippedUuids) — the player may have swapped since.
+        var equippedBySlot = _services.Inventory.GetEquipped()?.ModuleUuidsBySlot;
+        var equippedUuids = equippedBySlot is null ? null : new List<long>(equippedBySlot.Values);
+        _combos = ModuleOptimizerEngine.Optimize(
+            snap, _targetIds, _categoryMask, _topN, _minSums, equippedUuids);
         _lastCandidateCount = CountInMask(snap);
         _hadMinSumFloors = HasActiveMinSums();
         _haveOptimized = true;
