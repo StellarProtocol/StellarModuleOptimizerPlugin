@@ -83,8 +83,8 @@ public sealed partial class Plugin : IStellarPlugin
     // ---- Framework-managed windows + hotkey ---------------------------------
     private IWindowControl _mainWindow = null!;
     private IWindowControl _resultsWindow = null!;
-    private WindowCenterer _resultsCenterer = null!;
-    private WindowCenterer _setupCenterer = null!;
+    private WindowPlacer _resultsPlacer = null!;
+    private WindowPlacer _setupPlacer = null!;
     private IHotkeyAction _toggleAction = null!;
     private IDisposable _launcherEntry = null!;
 
@@ -176,9 +176,10 @@ public sealed partial class Plugin : IStellarPlugin
                 CancelApplyOnWindowClose();
             }));
 
-        // Child windows open centred on the window they were opened from, in front (SDL §5).
-        _resultsCenterer = new WindowCenterer(_services.Framework, _resultsWindow, WindowCenterer.CentreOf(_mainWindow));
-        _setupCenterer = new WindowCenterer(_services.Framework, _mainWindow, WindowCenterer.CentreOf(_resultsWindow));
+        // Child windows open in front, BESIDE the window they were opened from — not centred on it, which covered it
+        // completely (user request 2026-12-23): Results to the right of Setup, Setup to the left of Results.
+        _resultsPlacer = new WindowPlacer(_services.Framework, _resultsWindow, WindowPlacer.BesideOf(_mainWindow, preferRight: true));
+        _setupPlacer = new WindowPlacer(_services.Framework, _mainWindow, WindowPlacer.BesideOf(_resultsWindow, preferRight: false));
 
         _toggleAction = _services.Hotkeys.DeclareAction(
             new HotkeyAction(
@@ -209,8 +210,8 @@ public sealed partial class Plugin : IStellarPlugin
         _services.Framework.Update -= OnUpdate;
         _services.Inventory.InventoryChanged -= OnInventoryChanged;
 
-        _resultsCenterer.Stop();
-        _setupCenterer.Stop();
+        _resultsPlacer.Stop();
+        _setupPlacer.Stop();
         _launcherEntry.Dispose();
         _toggleAction.Dispose();
         _resultsWindow.Remove();
@@ -232,17 +233,18 @@ public sealed partial class Plugin : IStellarPlugin
         _windowSection.Save();
     }
 
-    // Optimize → Results: open it centred on Setup and in front; if it is already open, leave it where the player put
-    // it and only bring it in front (CLAUDE.md Rule 5 exception: re-opening an already-visible child from its parent).
-    private void OpenResultsFromSetup() => OpenChild(_resultsWindow, _resultsCenterer, "results_visible");
+    // Optimize → Results: open it to the right of Setup (left if no room) and in front; if it is already open, leave it
+    // where the player put it and only bring it in front (CLAUDE.md Rule 5 exception: re-opening an already-visible
+    // child from its parent).
+    private void OpenResultsFromSetup() => OpenChild(_resultsWindow, _resultsPlacer, "results_visible");
 
-    // "Adjust targets" → Setup, the same way, centred on Results.
-    private void OpenSetupFromResults() => OpenChild(_mainWindow, _setupCenterer, "targets_visible");
+    // "Adjust targets" → Setup, the same way, to the left of Results (right if no room).
+    private void OpenSetupFromResults() => OpenChild(_mainWindow, _setupPlacer, "targets_visible");
 
-    private void OpenChild(IWindowControl window, WindowCenterer centerer, string key)
+    private void OpenChild(IWindowControl window, WindowPlacer placer, string key)
     {
         if (window.IsShown) window.BringToFront();
-        else centerer.OpenCentred();
+        else placer.Open();
         _windowSection.Set(key, true);
         _windowSection.Save();
     }
