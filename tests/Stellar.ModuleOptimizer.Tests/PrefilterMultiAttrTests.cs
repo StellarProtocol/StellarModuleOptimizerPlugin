@@ -20,17 +20,17 @@ public class PrefilterMultiAttrTests
     private const int AllCategories = 7;
 
     // Real module-attr ids (Plugin.AttrNames.cs).
-    private const int LifeWave = 2404;
-    private const int CritFocus = 1409;
-    private const int IntellectBoost = 1112;
-    private const int AttackSpd = 1408;
-    private const int StrengthBoost = 1110; // non-target junk
-    private const int EliteStrike = 1114;   // non-target junk
-    private const int Armor = 1308;         // non-target junk
+    internal const int LifeWave = 2404;
+    internal const int CritFocus = 1409;
+    internal const int IntellectBoost = 1112;
+    internal const int AttackSpd = 1408;
+    internal const int StrengthBoost = 1110; // non-target junk
+    internal const int EliteStrike = 1114;   // non-target junk
+    internal const int Armor = 1308;         // non-target junk
 
-    private static readonly int[] Targets = { LifeWave, CritFocus, IntellectBoost, AttackSpd };
+    internal static readonly int[] Targets = { LifeWave, CritFocus, IntellectBoost, AttackSpd };
 
-    private static Dictionary<int, int> UserFloors() => new()
+    internal static Dictionary<int, int> UserFloors() => new()
     {
         [LifeWave] = 20, [CritFocus] = 20, [IntellectBoost] = 16, [AttackSpd] = 16,
     };
@@ -39,7 +39,7 @@ public class PrefilterMultiAttrTests
     // plus non-target junk. They own the top of every single-attr ranking, but
     // 5 of them reach at most 10 in each of 4 attrs needing 20/20/16/16 —
     // decoys alone (or mixed into the hidden set) can never clear the floors.
-    private static List<ModuleInfo> Decoys()
+    internal static List<ModuleInfo> Decoys()
     {
         var junk = new[] { StrengthBoost, EliteStrike, Armor };
         var decoys = new List<ModuleInfo>();
@@ -61,7 +61,7 @@ public class PrefilterMultiAttrTests
     // (LW 20, CF 20, Int 16, ASPD 16). Each contributes to 3 target attrs and
     // a decoy only to 1, so swapping any hidden module for a decoy drops at
     // least two attrs below their floor — this set is the ONLY qualifying combo.
-    private static ModuleInfo[] HiddenSet() => new[]
+    internal static ModuleInfo[] HiddenSet() => new[]
     {
         TestModules.Mod(parts: new[] { (LifeWave, 5), (CritFocus, 5), (IntellectBoost, 4) }),
         TestModules.Mod(parts: new[] { (LifeWave, 5), (CritFocus, 5), (AttackSpd, 6) }),

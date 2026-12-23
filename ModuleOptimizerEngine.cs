@@ -112,6 +112,9 @@ internal static class ModuleOptimizerEngine
         return EnumerateTopCombos(pool, targetIds, topN, minSums);
     }
 
+    internal static OptimizeResult Run(OptimizeRequest req, OptimizeProgress progress, System.Threading.CancellationToken ct)
+        => throw new NotImplementedException();
+
     private static bool CategoryInMask(ModuleCategory category, int mask)
         => (mask & (1 << ((int)category - 1))) != 0;
 
