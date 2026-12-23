@@ -128,4 +128,55 @@ public class PrefilterMultiAttrTests
             Assert.Contains(c.Modules, m => dualUuids.Contains(m.Uuid));
         });
     }
+
+    // --- Equipped seeds -----------------------------------------------------
+    // The worn set (5 x LW5/CF5 = exactly 25/25) is out-ranked in both floor
+    // reservations by single-attr value-6 decoys and in the combined-sum fill
+    // by unfloored crowders, so without seeds it never reaches the pool and
+    // nothing qualifies. Passed as seeds it must be found. A Defend-category
+    // seed (outside the Attack-only mask) that WOULD qualify, and a uuid not in
+    // the inventory, must both be ignored.
+    [Fact]
+    public void Optimize_seeds_put_the_worn_set_in_the_pool_and_respect_the_mask()
+    {
+        const int attackOnly = 1;
+        var worn = Enumerable.Range(0, 5)
+            .Select(_ => TestModules.Mod(parts: new[] { (LifeWave, 5), (CritFocus, 5) })).ToArray();
+        var offMaskSeed = TestModules.Mod(ModuleCategory.Defend, (LifeWave, 20), (CritFocus, 20));
+        var decoys = Enumerable.Range(0, 20).Select(_ => TestModules.Mod(parts: (LifeWave, 6)))
+            .Concat(Enumerable.Range(0, 20).Select(_ => TestModules.Mod(parts: (CritFocus, 6))));
+        var crowders = Enumerable.Range(0, 40).Select(_ => TestModules.Mod(parts: (IntellectBoost, 100)));
+        var snap = TestModules.Snap(worn.Append(offMaskSeed).Concat(decoys).Concat(crowders).ToArray());
+
+        var targets = new List<int> { LifeWave, CritFocus, IntellectBoost };
+        var floors = new Dictionary<int, int> { [LifeWave] = 25, [CritFocus] = 25 };
+
+        // Without seeds the worn set is excluded from the pool.
+        Assert.Empty(ModuleOptimizerEngine.Optimize(snap, targets, attackOnly, topN: 100, floors));
+
+        var seeds = worn.Select(m => m.Uuid).Append(offMaskSeed.Uuid).Append(long.MaxValue).ToList();
+        var combos = ModuleOptimizerEngine.Optimize(snap, targets, attackOnly, topN: 100, floors, seeds);
+
+        Assert.NotEmpty(combos);
+        Assert.Equal(
+            worn.Select(m => m.Uuid).OrderBy(u => u),
+            combos[0].Modules.Select(m => m.Uuid).OrderBy(u => u));
+        Assert.All(combos, c => Assert.DoesNotContain(c.Modules, m => m.Uuid == offMaskSeed.Uuid));
+    }
+
+    // Seeds count toward PrefilterCount: 45 seeds still yield a 40-module pool
+    // (every combo of 40 enumerated, none of 41+).
+    [Fact]
+    public void Optimize_seeds_never_grow_the_pool_past_prefilter_count()
+    {
+        var modules = Enumerable.Range(0, 45)
+            .Select(i => TestModules.Mod(parts: (StrengthBoost, i + 1))).ToArray();
+        var seeds = modules.Select(m => m.Uuid).ToList();
+
+        var combos = ModuleOptimizerEngine.Optimize(
+            TestModules.Snap(modules), new List<int>(), AllCategories, topN: 1_000_000,
+            minSums: null, seedUuids: seeds);
+
+        Assert.Equal(TestModules.Choose(40, ModuleOptimizerEngine.SlotCount), combos.Count);
+    }
 }
