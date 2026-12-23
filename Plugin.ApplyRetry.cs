@@ -34,6 +34,13 @@ public sealed partial class Plugin
         // EquipResult handling (RunStepsAsync/ExecuteStepAsync both read the
         // currently-assigned _applyPlan, so repointing it here is what makes
         // the Running footer track this retry batch's own progress).
+        // Display only: ComputeRetrySteps is static (unit-tested, no catalog), so a nameless module gets its
+        // player-facing label (its parts) here, like BuildPlan does for the main plan.
+        for (var i = 0; i < mismatched.Count; i++)
+        {
+            var module = targetModules[mismatched[i].Slot - 1];
+            if (string.IsNullOrEmpty(module.Name)) mismatched[i] = mismatched[i] with { ModuleName = DescribeModule(module) };
+        }
         _applyPlan = mismatched;
         _applyStepIndex = 0;
         if (!await RunStepsAsync(ct).ConfigureAwait(true))
@@ -43,10 +50,9 @@ public sealed partial class Plugin
         var stillMismatched = ComputeRetrySteps(targetModules, CurrentEquippedBySlot());
         if (stillMismatched.Count == 0) return true;
 
-        var slotWord = stillMismatched.Count == 1 ? "slot" : "slots";
-        var slots = string.Join(",", stillMismatched.Select(s => s.Slot));
+        var slots = string.Join(", ", stillMismatched.Select(s => s.Slot));
         EnterFailed(Mathf.Max(1, _applyStepIndex), EquipResult.RpcError,
-            $"{slotWord} {slots} did not stick (server ignored the equip) — Apply again");
+            _loc.TFormat(stillMismatched.Count == 1 ? "mo.apply.didNotStickOne" : "mo.apply.didNotStickMany", slots));
         return false;
     }
 

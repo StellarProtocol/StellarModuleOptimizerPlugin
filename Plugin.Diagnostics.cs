@@ -13,12 +13,17 @@ namespace Stellar.ModuleOptimizer;
 /// </summary>
 public sealed partial class Plugin
 {
-    private void LogOptimize(int moduleCount, int comboCount, float elapsedS)
+    // One line per finished search (worker result, logged on the main thread): the mode asked for vs the mode that
+    // produced the list (Normal after a fallback), how it ended, combinations checked, and the whole call's time.
+    // ExactNoFloorsFellBack is reported HERE only — the player sees normal results with no extra text.
+    private void LogOptimize(OptimizeResult result, bool exactRequested, int moduleCount)
     {
         if (!StellarDiagnostics.IsEnabled) return;
         _services.Log.Info(
-            $"[ModuleOptimizer] optimize: {moduleCount} modules → {comboCount} combos in "
-            + $"{(elapsedS * 1000f).ToString("F1", CultureInfo.InvariantCulture)}ms");
+            $"[ModuleOptimizer] optimize: requested={(exactRequested ? "Exact" : "Normal")} used={result.ModeUsed} "
+            + $"outcome={result.Outcome} checked={result.Checked.ToString(CultureInfo.InvariantCulture)} "
+            + $"modules={moduleCount} combos={result.Combos.Count} "
+            + $"elapsed={(result.ElapsedSeconds * 1000d).ToString("F1", CultureInfo.InvariantCulture)}ms");
     }
 
     private void LogApplyStart(int comboIndex, int stepCount)
