@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Stellar.Abstractions.Domain.Inventory;
 using Xunit;
 using static Stellar.ModuleOptimizer.Tests.ExactSearchTests;
@@ -88,6 +89,30 @@ public class RunModeTests
 
         Assert.Equal(OptimizeOutcome.Cancelled, result.Outcome);
         Assert.Empty(result.Combos);
+    }
+
+    [Fact]
+    public async Task Cancel_mid_exact_search_reports_the_leaves_already_checked()
+    {
+        // Regression: a cancelled exact search logged checked=0 although the progress UI had shown ~590M checked.
+        // Every module carries LifeWave, so a LifeWave >= 1 floor never prunes: C(200, 5) ~ 2.5e9 leaves, far more
+        // than the search can finish before the cancel below lands.
+        var mods = Enumerable.Range(0, 200).Select(i => TestModules.Mod(parts: (LifeWave, 1 + i % 10))).ToArray();
+        var progress = new OptimizeProgress();
+        using var cts = new CancellationTokenSource();
+
+        var run = Task.Run(() => ModuleOptimizerEngine.Run(
+            Req(mods, Targets, new Dictionary<int, int> { [LifeWave] = 1 }, 10, OptimizeMode.Exact), progress, cts.Token));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (progress.Checked == 0 && DateTime.UtcNow < deadline) await Task.Delay(1);
+        var seen = progress.Checked;
+        cts.Cancel();
+        var result = await run;
+
+        Assert.Equal(OptimizeOutcome.Cancelled, result.Outcome);
+        Assert.Equal(OptimizeMode.Exact, result.ModeUsed);
+        Assert.True(seen > 0, "the search never published progress");
+        Assert.True(result.Checked >= seen, $"checked={result.Checked} < progress {seen}");
     }
 
     [Fact]

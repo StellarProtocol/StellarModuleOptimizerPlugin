@@ -127,7 +127,7 @@ internal static class ModuleOptimizerEngine
     internal static OptimizeResult Run(OptimizeRequest req, OptimizeProgress progress, CancellationToken ct)
     {
         var started = Stopwatch.GetTimestamp();
-        if (ct.IsCancellationRequested) return Cancelled(started, req.Mode);
+        if (ct.IsCancellationRequested) return Cancelled(started, req.Mode, checkedCount: 0);
 
         var candidates = new List<ModuleInfo>(req.Modules.Count);
         foreach (var module in req.Modules)
@@ -161,12 +161,14 @@ internal static class ModuleOptimizerEngine
         var pool = Prefilter(candidates, req.TargetIds, PrefilterCount, req.MinSums, req.SeedUuids);
         var combos = EnumerateTopCombos(pool, req, progress, ct, out var checkedCount);
         return combos is null
-            ? Cancelled(started, OptimizeMode.Normal)
+            ? Cancelled(started, OptimizeMode.Normal, checkedCount)
             : new OptimizeResult(combos, outcome, checkedCount, ElapsedSeconds(started), OptimizeMode.Normal);
     }
 
-    internal static OptimizeResult Cancelled(long started, OptimizeMode mode)
-        => new(new List<ModuleCombo>(), OptimizeOutcome.Cancelled, 0, ElapsedSeconds(started), mode);
+    // checkedCount = leaves the cancelled phase had examined, so the log shows the real work done (it used to be a
+    // hardcoded 0: a cancelled exact search logged checked=0 after the progress UI had shown ~590M checked).
+    internal static OptimizeResult Cancelled(long started, OptimizeMode mode, long checkedCount)
+        => new(new List<ModuleCombo>(), OptimizeOutcome.Cancelled, checkedCount, ElapsedSeconds(started), mode);
 
     internal static double ElapsedSeconds(long startedTimestamp)
         => (Stopwatch.GetTimestamp() - startedTimestamp) / (double)Stopwatch.Frequency;
@@ -327,7 +329,7 @@ internal static class ModuleOptimizerEngine
     // again — no per-leaf Dictionary or ModuleCombo. TopComboCollector keeps
     // the best topN with ties in enumeration order (index-ascending over the
     // pool), the same order the old collect-all + stable OrderByDescending
-    // produced. Returns null when cancelled.
+    // produced. Returns null when cancelled (checkedCount = the leaves examined so far).
     private static List<ModuleCombo>? EnumerateTopCombos(
         List<ModuleInfo> pool, OptimizeRequest req, OptimizeProgress progress,
         CancellationToken ct, out long checkedCount)
@@ -349,7 +351,7 @@ internal static class ModuleOptimizerEngine
         {
             if ((leaves & ProgressMask) == 0)
             {
-                if (ct.IsCancellationRequested) return null;
+                if (ct.IsCancellationRequested) { checkedCount = leaves; return null; }
                 progress.Report(leaves, ClampToInt(matches), (float)((double)leaves / total));
             }
 

@@ -112,7 +112,7 @@ internal sealed class ExactSearch
         var search = new ExactSearch(sorted, req, progress, ct, started);
         if (sorted.Count >= K) search.Dfs(0, 0);
 
-        if (search._cancelled) return ModuleOptimizerEngine.Cancelled(started, OptimizeMode.Exact);
+        if (search._cancelled) return ModuleOptimizerEngine.Cancelled(started, OptimizeMode.Exact, search._leaves);
         if (search._stop) return null;
 
         progress.Report(search._leaves, ModuleOptimizerEngine.ClampToInt(search._matches), 1f);
