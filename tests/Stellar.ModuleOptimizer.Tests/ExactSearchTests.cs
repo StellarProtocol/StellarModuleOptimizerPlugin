@@ -158,9 +158,11 @@ public class ExactSearchTests
     // speed of exact search can be compared across changes. Run with
     // `--logger "console;verbosity=detailed"` to see the output.
     [Theory]
-    [InlineData(20, 20, 16, 16)]
-    [InlineData(12, 12, 10, 10)]
-    public void Exact_timing_on_a_1600_module_inventory(int lw, int cf, int ib, int aspd)
+    // Strict floors finish; loose ones prune too little and hit the limit (kept
+    // short here so the suite stays fast — the shipped default is 30 s).
+    [InlineData(20, 20, 16, 16, 30)]
+    [InlineData(12, 12, 10, 10, 3)]
+    public void Exact_timing_on_a_1600_module_inventory(int lw, int cf, int ib, int aspd, double limit)
     {
         var rnd = new Random(42);
         var attrPool = CombatPower.BasicAttrIds.Concat(CombatPower.SpecialAttrIds).OrderBy(a => a).ToArray();
@@ -179,7 +181,7 @@ public class ExactSearchTests
 
         var sw = Stopwatch.StartNew();
         var result = ModuleOptimizerEngine.Run(
-            Req(mods, Targets, floors, 100, OptimizeMode.Exact, limitSeconds: 30), progress, CancellationToken.None);
+            Req(mods, Targets, floors, 100, OptimizeMode.Exact, limitSeconds: limit), progress, CancellationToken.None);
         sw.Stop();
 
         _out.WriteLine(

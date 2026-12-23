@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using Stellar.Abstractions.Domain.Inventory;
 
 namespace Stellar.ModuleOptimizer;
@@ -40,7 +42,9 @@ internal sealed class ModuleCombo
 /// carrying SEVERAL target attrs still get in) and then brute-force every
 /// SlotCount-combination of that pool, scoring each by combat power.
 /// C(<see cref="PrefilterCount"/>=40, 5) = 658,008 combos — still trivial on a
-/// click.
+/// click. <see cref="Run"/> is the worker-thread entry point (progress,
+/// cancellation, and the opt-in floor-pruned <see cref="ExactSearch"/> over the
+/// whole inventory); <see cref="Optimize"/> is its synchronous Normal wrapper.
 ///
 /// A static, UnityEngine-free type (not a <c>Plugin</c> partial) so the algorithm
 /// is independently unit-testable.
@@ -100,20 +104,82 @@ internal static class ModuleOptimizerEngine
         IReadOnlyDictionary<int, int>? minSums = null,
         IReadOnlyCollection<long>? seedUuids = null)
     {
-        var candidates = inventory.Modules
-            .Where(m => CategoryInMask(m.Category, categoryMask))
-            .ToList();
-        if (candidates.Count < SlotCount)
-        {
-            return new List<ModuleCombo>();
-        }
-
-        var pool = Prefilter(candidates, targetIds, PrefilterCount, minSums, seedUuids);
-        return EnumerateTopCombos(pool, targetIds, topN, minSums);
+        // Synchronous wrapper over Run (Normal mode, no progress consumer, not
+        // cancellable) kept for the existing call site and tests.
+        var request = new OptimizeRequest(
+            inventory.Modules, targetIds, categoryMask, topN,
+            minSums ?? new Dictionary<int, int>(), seedUuids ?? Array.Empty<long>(),
+            OptimizeMode.Normal, ExactTimeLimitSeconds: 0);
+        return Run(request, new OptimizeProgress(), CancellationToken.None).Combos;
     }
 
-    internal static OptimizeResult Run(OptimizeRequest req, OptimizeProgress progress, System.Threading.CancellationToken ct)
-        => throw new NotImplementedException();
+    /// <summary>
+    /// Thread-safe, UnityEngine-free entry point, built to run on a worker
+    /// thread: it only reads <paramref name="req"/> and writes
+    /// <paramref name="progress"/> (Volatile, in batches) while the UI thread
+    /// polls it. Normal mode is the <see cref="Optimize"/> algorithm. Exact
+    /// mode (see <see cref="ExactSearch"/>) searches every category-filtered
+    /// module, falling back to Normal when there are no floors to prune on or
+    /// when it runs past <see cref="OptimizeRequest.ExactTimeLimitSeconds"/>.
+    /// A cancelled <paramref name="ct"/> ends either phase within a few ms with
+    /// <see cref="OptimizeOutcome.Cancelled"/> and an empty list.
+    /// </summary>
+    internal static OptimizeResult Run(OptimizeRequest req, OptimizeProgress progress, CancellationToken ct)
+    {
+        var started = Stopwatch.GetTimestamp();
+        if (ct.IsCancellationRequested) return Cancelled(started, req.Mode);
+
+        var candidates = new List<ModuleInfo>(req.Modules.Count);
+        foreach (var module in req.Modules)
+        {
+            if (CategoryInMask(module.Category, req.CategoryMask)) candidates.Add(module);
+        }
+
+        var outcome = OptimizeOutcome.Completed;
+        if (req.Mode == OptimizeMode.Exact)
+        {
+            if (!HasActiveFloor(req.MinSums))
+            {
+                // Nothing to prune on: exact would walk all C(n,5) combos.
+                outcome = OptimizeOutcome.ExactNoFloorsFellBack;
+            }
+            else
+            {
+                var exact = ExactSearch.Run(candidates, req, progress, ct, started);
+                if (exact is not null) return exact;
+                outcome = OptimizeOutcome.ExactLimitFellBack;
+            }
+        }
+
+        if (candidates.Count < SlotCount)
+        {
+            progress.Begin(0, isExact: false);
+            progress.Report(0, 0, 1f);
+            return new OptimizeResult(new List<ModuleCombo>(), outcome, 0, ElapsedSeconds(started), OptimizeMode.Normal);
+        }
+
+        var pool = Prefilter(candidates, req.TargetIds, PrefilterCount, req.MinSums, req.SeedUuids);
+        var combos = EnumerateTopCombos(pool, req, progress, ct, out var checkedCount);
+        return combos is null
+            ? Cancelled(started, OptimizeMode.Normal)
+            : new OptimizeResult(combos, outcome, checkedCount, ElapsedSeconds(started), OptimizeMode.Normal);
+    }
+
+    internal static OptimizeResult Cancelled(long started, OptimizeMode mode)
+        => new(new List<ModuleCombo>(), OptimizeOutcome.Cancelled, 0, ElapsedSeconds(started), mode);
+
+    internal static double ElapsedSeconds(long startedTimestamp)
+        => (Stopwatch.GetTimestamp() - startedTimestamp) / (double)Stopwatch.Frequency;
+
+    private static bool HasActiveFloor(IReadOnlyDictionary<int, int>? minSums)
+    {
+        if (minSums is null) return false;
+        foreach (var kv in minSums)
+        {
+            if (kv.Value > 0) return true;
+        }
+        return false;
+    }
 
     private static bool CategoryInMask(ModuleCategory category, int mask)
         => (mask & (1 << ((int)category - 1))) != 0;
@@ -229,7 +295,7 @@ internal static class ModuleOptimizerEngine
 
     // Sum of the module's parts whose attr is in `attrSet` (every part when
     // `attrSet` is null — the no-target fallback).
-    private static int SumForPrefilter(ModuleInfo module, HashSet<int>? attrSet)
+    internal static int SumForPrefilter(ModuleInfo module, HashSet<int>? attrSet)
     {
         var sum = 0;
         foreach (var part in module.Parts)
@@ -249,37 +315,52 @@ internal static class ModuleOptimizerEngine
         return sum;
     }
 
+    // Leaves between progress publishes / cancellation checks. 4096 leaves is
+    // well under a millisecond, so Cancel reacts at once while the Volatile
+    // writes stay off the per-leaf path.
+    private const int ProgressMask = 4096 - 1;
+
     // Enumerate every SlotCount-combination of the prefiltered pool via an
-    // iterative lexicographic index array (replaces the former literal 4-deep
-    // nested loops, so the slot count lives in exactly one constant). Attr sums
-    // are accumulated into two REUSED dictionaries per candidate; scoring and
-    // ModuleCombo materialization happen only for combos that clear the
-    // min-attr-sum floors — not for all C(n,k) candidates. OrderByDescending is
-    // stable, so ties preserve enumeration order (index-ascending over the pool).
-    private static List<ModuleCombo> EnumerateTopCombos(
-        List<ModuleInfo> pool,
-        IReadOnlyList<int> targetIds,
-        int topN,
-        IReadOnlyDictionary<int, int>? minSums)
+    // iterative lexicographic index array (the slot count lives in exactly one
+    // constant). Each leaf adds its modules into the ComboEvaluator's running
+    // per-slot sums, gates on the floors, scores the survivors and removes them
+    // again — no per-leaf Dictionary or ModuleCombo. TopComboCollector keeps
+    // the best topN with ties in enumeration order (index-ascending over the
+    // pool), the same order the old collect-all + stable OrderByDescending
+    // produced. Returns null when cancelled.
+    private static List<ModuleCombo>? EnumerateTopCombos(
+        List<ModuleInfo> pool, OptimizeRequest req, OptimizeProgress progress,
+        CancellationToken ct, out long checkedCount)
     {
-        var combos = new List<ModuleCombo>();
         var n = pool.Count;
         var k = SlotCount;
+        var total = Choose(n, k);
+        progress.Begin(total, isExact: false);
+
+        var eval = new ComboEvaluator(pool, req.TargetIds, req.MinSums);
+        var top = new TopComboCollector(req.TopN, k, eval.TargetIds.Length);
         var idx = new int[k];
         for (var i = 0; i < k; i++) idx[i] = i;
-        var breakdown = new Dictionary<int, int>();              // all attrs — combat-power input
-        var totals = new Dictionary<int, int>(targetIds.Count);  // target attrs — floor gate + preview
+        long leaves = 0;
+        long matches = 0;
+        checkedCount = 0;
 
         while (true)
         {
-            AccumulateSums(pool, idx, targetIds, breakdown, totals);
-            if (MeetsMinSums(totals, minSums))
+            if ((leaves & ProgressMask) == 0)
             {
-                var modules = new ModuleInfo[k];
-                for (var i = 0; i < k; i++) modules[i] = pool[idx[i]];
-                combos.Add(new ModuleCombo(
-                    modules, CombatPower.Score(breakdown), new Dictionary<int, int>(totals)));
+                if (ct.IsCancellationRequested) return null;
+                progress.Report(leaves, ClampToInt(matches), (float)((double)leaves / total));
             }
+
+            for (var i = 0; i < k; i++) eval.Add(idx[i]);
+            if (eval.MeetsFloors())
+            {
+                matches++;
+                top.Offer(eval.Score(), idx, eval);
+            }
+            for (var i = 0; i < k; i++) eval.Remove(idx[i]);
+            leaves++;
 
             // Advance to the next lexicographic combination; done when the
             // leftmost index can no longer move.
@@ -290,32 +371,20 @@ internal static class ModuleOptimizerEngine
             for (var i = pos + 1; i < k; i++) idx[i] = idx[i - 1] + 1;
         }
 
-        return combos
-            .OrderByDescending(combo => combo.Score)
-            .Take(topN)
-            .ToList();
+        progress.Report(leaves, ClampToInt(matches), 1f);
+        checkedCount = leaves;
+        return top.ToCombos(pool, eval.TargetIds);
     }
 
-    // Recompute the per-attr sums for the candidate at `idx`: `breakdown` gets
-    // every attr (combat-power input), `totals` only the target attrs (floor
-    // gate + ProjectedAttrTotals). Both are cleared and refilled — reused
-    // across candidates to avoid per-candidate garbage.
-    private static void AccumulateSums(
-        List<ModuleInfo> pool, int[] idx, IReadOnlyList<int> targetIds,
-        Dictionary<int, int> breakdown, Dictionary<int, int> totals)
+    internal static int ClampToInt(long value) => value > int.MaxValue ? int.MaxValue : (int)value;
+
+    /// <summary>C(n, k) as a long (0 when k is out of range).</summary>
+    internal static long Choose(int n, int k)
     {
-        breakdown.Clear();
-        totals.Clear();
-        foreach (var id in targetIds) totals[id] = 0;
-        for (var i = 0; i < idx.Length; i++)
-        {
-            foreach (var part in pool[idx[i]].Parts)
-            {
-                breakdown.TryGetValue(part.AttrId, out var prev);
-                breakdown[part.AttrId] = prev + part.Value;
-                if (totals.ContainsKey(part.AttrId)) totals[part.AttrId] += part.Value;
-            }
-        }
+        if (k < 0 || k > n) return 0;
+        long result = 1;
+        for (var i = 1; i <= k; i++) result = result * (n - k + i) / i;
+        return result;
     }
 
     /// <summary>
