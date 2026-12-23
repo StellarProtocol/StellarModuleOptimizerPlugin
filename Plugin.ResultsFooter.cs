@@ -126,7 +126,7 @@ public sealed partial class Plugin
             // verify+retry pass repoints _applyPlan at the smaller retry
             // batch, so the original main-plan slot count is snapshotted at
             // StartApply instead of recomputed here (see Plugin.Apply.cs).
-            new TextElement(() => _loc.TFormat("mo.footer.applied", _appliedSlotCount), () => SuccessColor),
+            new TextElement(() => _loc.TFormat("mo.footer.applied", _appliedSlotCount), () => SuccessColor()),
             new TextElement(DoneScoreLine),
         }));
 

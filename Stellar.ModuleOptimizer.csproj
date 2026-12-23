@@ -33,6 +33,9 @@
        iconless and the launcher falls back to the generic puzzle-piece glyph. -->
   <ItemGroup>
     <EmbeddedResource Include="Resources/modopt-icon.png" LogicalName="Stellar.ModuleOptimizer.modopt-icon.png" />
+    <!-- Pre-drawn UI glyphs, one hinted PNG per pixel size (tools/make-glyphs.py): the header glyph and the check mark.
+         Looked up as "Stellar.ModuleOptimizer.glyphs.<name>-<px>.png" by Plugin.Style.Blocks.cs GlyphPicker. -->
+    <EmbeddedResource Include="Resources/glyphs/*.png" LogicalName="Stellar.ModuleOptimizer.glyphs.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

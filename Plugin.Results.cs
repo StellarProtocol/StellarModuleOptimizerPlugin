@@ -144,7 +144,7 @@ public sealed partial class Plugin
                 }, Gap: 6f),
                 new ListElement(() => idx < _combos.Count ? _combos[idx].Modules.Count : 0, slotLines),
                 new ConditionalElement(() => IsAlreadyEquippedRow(idx),
-                    new TextElement(() => "  ✓ Already equipped", () => SuccessColor)),
+                    new TextElement(() => "  ✓ Already equipped", () => SuccessColor())),
                 new SeparatorElement(),
             }, Gap: 2f);
         }

@@ -74,7 +74,6 @@ public sealed partial class Plugin : IStellarPlugin
     private const int TopNMax = 50;
 
     // ---- Semantic colours (carried over from the IMGUI build) ---------------
-    private static readonly ColorRgba SuccessColor  = new(0.30f, 0.85f, 0.40f, 1f);
     private static readonly ColorRgba WarnColor     = new(0.95f, 0.78f, 0.30f, 1f);
     private static readonly ColorRgba ErrorColor    = new(0.95f, 0.40f, 0.40f, 1f);
     private static readonly ColorRgba DeltaPosColor = new(0.30f, 0.85f, 0.40f, 1f);
