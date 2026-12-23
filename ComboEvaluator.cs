@@ -14,6 +14,13 @@ namespace Stellar.ModuleOptimizer;
 /// per combination, which mattered in the old loop (two dictionary rebuilds
 /// per leaf) and matters far more in Exact mode (millions of leaves).
 ///
+/// The threshold power and the grand total are kept RUNNING as well: Add and
+/// Remove adjust them for the (at most 3) slots a module touches, so
+/// <see cref="Score"/> is O(1) instead of a walk over every attr slot. A
+/// leaf then costs a few array ops whatever the attr count — this is what
+/// lets Normal enumerate a bigger pool and run local search over the whole
+/// inventory inside the same time budget.
+///
 /// Must stay result-identical to <see cref="CombatPower.Score"/> and
 /// <see cref="ModuleOptimizerEngine.MeetsMinSums"/>; pinned by
 /// <c>ComboEvaluator_matches_combat_power_and_floor_gate</c>.
@@ -21,18 +28,26 @@ namespace Stellar.ModuleOptimizer;
 /// </summary>
 internal sealed class ComboEvaluator
 {
-    // CombatPower's maps flattened to arrays: index = rung (1..6) or total
-    // value. A missing key reads as 0, exactly like the TryGetValue miss in
+    // CombatPower's total map flattened to an array: index = total value. A
+    // missing key reads as 0, exactly like the TryGetValue miss in
     // CombatPower.Score (incl. the 9-17 / 107-112 gaps and totals > 120).
-    private static readonly int[] BasicAward = ToArray(CombatPower.BasicAttrPowerMap);
-    private static readonly int[] SpecialAward = ToArray(CombatPower.SpecialAttrPowerMap);
     private static readonly int[] TotalAward = ToArray(CombatPower.TotalAttrPowerMap);
+
+    // Threshold power by attr SUM (not rung): index 0..LadderTop, where
+    // LadderTop is the last threshold (20) — every sum at or above it is
+    // rung 6. Basic ladder at [0..LadderTop], special at [LadderLen..]. Sums
+    // are clamped into range (a negative sum is rung 0 in LevelFor too).
+    private static readonly int LadderTop = CombatPower.AttrThresholds[CombatPower.AttrThresholds.Length - 1];
+    private static readonly int LadderLen = LadderTop + 1;
+    private static readonly int[] Ladder = BuildLadder();
 
     private readonly int[] _partStart;   // module m's parts are [_partStart[m], _partStart[m+1])
     private readonly int[] _partSlot;
     private readonly int[] _partValue;
-    private readonly bool[] _slotSpecial;
+    private readonly int[] _slotLadder;  // 0 (basic) or LadderLen (special) per slot
     private readonly int[] _sums;        // running per-slot sum of the picked modules
+    private int _thresholdPower;         // running Σ ladder(sum) over all slots
+    private int _total;                  // running grand total of every part value
 
     /// <summary>Slot of each DISTINCT target attr, in first-seen <c>targetIds</c> order.</summary>
     internal readonly int[] TargetSlots;
@@ -86,8 +101,8 @@ internal sealed class ComboEvaluator
         _partStart[modules.Count] = p;
 
         _sums = new int[slotOf.Count];
-        _slotSpecial = new bool[slotOf.Count];
-        foreach (var kv in slotOf) _slotSpecial[kv.Value] = CombatPower.SpecialAttrIds.Contains(kv.Key);
+        _slotLadder = new int[slotOf.Count];
+        foreach (var kv in slotOf) _slotLadder[kv.Value] = CombatPower.SpecialAttrIds.Contains(kv.Key) ? LadderLen : 0;
 
         TargetIds = targets.ToArray();
         TargetSlots = targets.Select(id => slotOf[id]).ToArray();
@@ -124,12 +139,32 @@ internal sealed class ComboEvaluator
 
     internal void Add(int module)
     {
-        for (var p = _partStart[module]; p < _partStart[module + 1]; p++) _sums[_partSlot[p]] += _partValue[p];
+        for (var p = _partStart[module]; p < _partStart[module + 1]; p++)
+        {
+            var s = _partSlot[p];
+            var v = _partValue[p];
+            var ladder = _slotLadder[s];
+            var before = _sums[s];
+            var after = before + v;
+            _sums[s] = after;
+            _thresholdPower += Ladder[ladder + Rung(after)] - Ladder[ladder + Rung(before)];
+            _total += v;
+        }
     }
 
     internal void Remove(int module)
     {
-        for (var p = _partStart[module]; p < _partStart[module + 1]; p++) _sums[_partSlot[p]] -= _partValue[p];
+        for (var p = _partStart[module]; p < _partStart[module + 1]; p++)
+        {
+            var s = _partSlot[p];
+            var v = _partValue[p];
+            var ladder = _slotLadder[s];
+            var before = _sums[s];
+            var after = before - v;
+            _sums[s] = after;
+            _thresholdPower += Ladder[ladder + Rung(after)] - Ladder[ladder + Rung(before)];
+            _total -= v;
+        }
     }
 
     /// <summary>MeetsMinSums over the current picks.</summary>
@@ -143,29 +178,38 @@ internal sealed class ComboEvaluator
     }
 
     /// <summary>
-    /// CombatPower.Score over the current picks. A slot whose sum is 0 adds
-    /// nothing there either (rung 0, +0 to the total), so skipping it is exact.
+    /// CombatPower.Score over the current picks, from the running threshold
+    /// power and grand total (a slot whose sum is 0 contributes 0 to both, as
+    /// in CombatPower.Score).
     /// </summary>
     internal int Score()
     {
-        var thresholdPower = 0;
-        var total = 0;
-        for (var s = 0; s < _sums.Length; s++)
-        {
-            var v = _sums[s];
-            if (v == 0) continue;
-            total += v;
-            var level = CombatPower.LevelFor(v);
-            if (level > 0) thresholdPower += (_slotSpecial[s] ? SpecialAward : BasicAward)[level];
-        }
+        var total = _total;
         var totalPower = total >= 0 && total < TotalAward.Length ? TotalAward[total] : 0;
-        return thresholdPower + totalPower;
+        return _thresholdPower + totalPower;
     }
 
     /// <summary>Copies the current target totals into <paramref name="dest"/> at <paramref name="offset"/>.</summary>
     internal void CopyTargetTotals(int[] dest, int offset)
     {
         for (var t = 0; t < TargetSlots.Length; t++) dest[offset + t] = _sums[TargetSlots[t]];
+    }
+
+    // Sum → ladder index: below 0 reads as 0, at or above the top threshold
+    // as the top (LevelFor is 6 for every sum >= 20).
+    private static int Rung(int sum) => sum <= 0 ? 0 : sum >= LadderTop ? LadderTop : sum;
+
+    private static int[] BuildLadder()
+    {
+        var ladder = new int[LadderLen * 2];
+        for (var sum = 0; sum <= LadderTop; sum++)
+        {
+            var level = CombatPower.LevelFor(sum);
+            if (level <= 0) continue;
+            CombatPower.BasicAttrPowerMap.TryGetValue(level, out ladder[sum]);
+            CombatPower.SpecialAttrPowerMap.TryGetValue(level, out ladder[LadderLen + sum]);
+        }
+        return ladder;
     }
 
     private static int[] ToArray(IReadOnlyDictionary<int, int> map)
