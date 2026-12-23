@@ -105,7 +105,7 @@ internal sealed class ExactSearch
 
         var targetSet = req.TargetIds.Count > 0 ? new HashSet<int>(req.TargetIds) : null;
         var sorted = candidates
-            .OrderByDescending(m => ModuleOptimizerEngine.SumForPrefilter(m, targetSet))
+            .OrderByDescending(m => PoolBuilder.SumForPrefilter(m, targetSet))
             .ThenByDescending(m => m.Uuid)
             .ToList();
 
