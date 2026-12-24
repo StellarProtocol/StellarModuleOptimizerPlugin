@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using Stellar.Abstractions.Domain.Inventory;
@@ -140,6 +141,14 @@ internal sealed class OptimizeProgress
     /// <summary>True while the exact phase runs; false for Normal and after a fallback starts.</summary>
     public bool IsExact => Volatile.Read(ref _isExact) != 0;
 
+    /// <summary>
+    /// Test-only: called on the search thread after each <see cref="Report"/> with (checked, fraction), so a test can
+    /// cancel at an exact point of the search instead of racing it from another thread (a poll lost that race on a
+    /// busy CI runner: the run finished first and came back Completed). Null in the plugin, so a publish costs one
+    /// null check — and publishes run every few thousand sets, never per set.
+    /// </summary>
+    internal Action<long, float>? ReportObserver { get; init; }
+
     /// <summary>Starts a phase: zeroes the counters and sets its total + kind.</summary>
     internal void Begin(long total, bool isExact)
     {
@@ -160,5 +169,6 @@ internal sealed class OptimizeProgress
         Volatile.Write(ref _checked, checkedCount);
         Volatile.Write(ref _matches, matches);
         Volatile.Write(ref _fraction, fraction01);
+        ReportObserver?.Invoke(checkedCount, fraction01);
     }
 }

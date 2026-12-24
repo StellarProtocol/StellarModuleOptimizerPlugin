@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
 using Stellar.Abstractions.Domain.Inventory;
 using Xunit;
 using static Stellar.ModuleOptimizer.Tests.ExactSearchTests;
@@ -94,22 +93,28 @@ public class RunModeTests
     }
 
     [Fact]
-    public async Task Cancel_mid_exact_search_reports_the_leaves_already_checked()
+    public void Cancel_mid_exact_search_reports_the_leaves_already_checked()
     {
         // Regression: a cancelled exact search logged checked=0 although the progress UI had shown ~590M checked.
         // Every module carries LifeWave, so a LifeWave >= 1 floor never prunes: C(200, 5) ~ 2.5e9 leaves, far more
-        // than the search can finish before the cancel below lands.
+        // than the search can finish before the cancel below lands. The cancel comes from the search's first
+        // publish with leaves counted (not a test-thread poll, which a starved CI runner could lose to the 30 s
+        // limit — a Normal fallback — or to its own 10 s wait with nothing seen).
         var mods = Enumerable.Range(0, 200).Select(i => TestModules.Mod(parts: (LifeWave, 1 + i % 10))).ToArray();
-        var progress = new OptimizeProgress();
         using var cts = new CancellationTokenSource();
+        long seen = 0;
+        var progress = new OptimizeProgress
+        {
+            ReportObserver = (checkedCount, _) =>
+            {
+                if (cts.IsCancellationRequested || checkedCount == 0) return;
+                seen = checkedCount;
+                cts.Cancel();
+            },
+        };
 
-        var run = Task.Run(() => ModuleOptimizerEngine.Run(
-            Req(mods, Targets, new Dictionary<int, int> { [LifeWave] = 1 }, 10, OptimizeMode.Exact), progress, cts.Token));
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (progress.Checked == 0 && DateTime.UtcNow < deadline) await Task.Delay(1);
-        var seen = progress.Checked;
-        cts.Cancel();
-        var result = await run;
+        var result = ModuleOptimizerEngine.Run(
+            Req(mods, Targets, new Dictionary<int, int> { [LifeWave] = 1 }, 10, OptimizeMode.Exact), progress, cts.Token);
 
         Assert.Equal(OptimizeOutcome.Cancelled, result.Outcome);
         Assert.Equal(OptimizeMode.Exact, result.ModeUsed);

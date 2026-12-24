@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
 using Stellar.Abstractions.Domain.Inventory;
 using Xunit;
 using static Stellar.ModuleOptimizer.Tests.PrefilterMultiAttrTests;
@@ -109,27 +109,41 @@ public class NormalSearchTests
 
     // Cancel while the swaps run on a real-size inventory: the run ends
     // Cancelled, with no combos and the sets already scored, well before it
-    // would have finished.
+    // would have finished. The cancel comes from the search's own progress
+    // publish once it is past the pool phase (0-0.5), so the point it lands at
+    // is fixed: a test-thread poll raced the run, and on a slow or busy CI
+    // runner the search finished before the poll saw 0.55 (Completed).
     [Fact]
-    public async Task Cancel_mid_normal_search_returns_cancelled_promptly()
+    public void Cancel_mid_normal_search_returns_cancelled_promptly()
     {
         var mods = SyntheticInventory.Generate(new Random(9), 1900);
-        var progress = new OptimizeProgress();
         using var cts = new CancellationTokenSource();
+        long seen = 0, cancelledAt = 0;
+        var cancelledFraction = 0f;
+        var progress = new OptimizeProgress
+        {
+            ReportObserver = (checkedCount, fraction) =>
+            {
+                if (cts.IsCancellationRequested || fraction < 0.55f) return;
+                seen = checkedCount;
+                cancelledFraction = fraction;
+                cancelledAt = Stopwatch.GetTimestamp();
+                cts.Cancel();
+            },
+        };
 
-        var run = Task.Run(() => ModuleOptimizerEngine.Run(
-            Req(mods, new[] { LifeWave }, new Dictionary<int, int>()), progress, cts.Token));
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (progress.Fraction01 < 0.55f && DateTime.UtcNow < deadline && !run.IsCompleted) await Task.Delay(1);
-        var seen = progress.Checked;
-        var cancelledAt = DateTime.UtcNow;
-        cts.Cancel();
-        var result = await run;
+        var result = ModuleOptimizerEngine.Run(
+            Req(mods, new[] { LifeWave }, new Dictionary<int, int>()), progress, cts.Token);
+        // Taken on the search thread, so only the engine's own cancel latency is measured, not test scheduling.
+        var returnedAt = Stopwatch.GetTimestamp();
 
+        Assert.True(cancelledAt != 0, "the search never published progress past 0.55");
+        Assert.True(cancelledFraction < 1f, $"the first publish past 0.55 was the final one ({cancelledFraction})");
         Assert.Equal(OptimizeOutcome.Cancelled, result.Outcome);
         Assert.Empty(result.Combos);
         Assert.True(result.Checked >= seen && seen > 0, $"checked={result.Checked}, progress showed {seen}");
-        Assert.True((DateTime.UtcNow - cancelledAt).TotalMilliseconds < 500, "cancel took too long to land");
+        var lagMs = (returnedAt - cancelledAt) * 1000d / Stopwatch.Frequency;
+        Assert.True(lagMs < 500, $"cancel took {lagMs:F0} ms to land");
     }
 
     private static List<string> Keys(List<ModuleCombo> combos)
