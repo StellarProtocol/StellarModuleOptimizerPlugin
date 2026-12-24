@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using Stellar.Abstractions.Domain.Inventory;
 
 namespace Stellar.ModuleOptimizer;
@@ -30,14 +33,14 @@ internal sealed class ModuleCombo
 /// Selection logic for the optimizer, ported from StarResonanceAutoMod. Scoring
 /// is the combat-power model in <see cref="CombatPower"/>: threshold-based on
 /// per-attribute SUMS, so it is NOT separable — the best 5-subset is not the 5
-/// best individual modules. We therefore prefilter to a small candidate pool
-/// (mirroring AutoMod's <c>_prefilter_modules_by_total_scores</c>, extended with
-/// per-floor reservation — see <see cref="Prefilter"/> — so a scarce floored
-/// attr (AutoMod's <c>-mas</c>; see <see cref="MeetsMinSums"/>) can't be starved
-/// out by an unrelated target attr dominating the combined ranking) and then
-/// brute-force every SlotCount-combination of that pool, scoring each by combat
-/// power. C(<see cref="PrefilterCount"/>=40, 5) = 658,008 combos — still trivial
-/// on a click.
+/// best individual modules. Normal mode (<see cref="NormalSearch"/>) brute-forces
+/// a score-aware pool (<see cref="PoolBuilder"/>: the worn set, floor carriers,
+/// the best carriers of every attr, then the highest-value modules), then runs
+/// swap-based local search over the WHOLE inventory from the best pool sets —
+/// matching a full search on every synthetic case we test against.
+/// <see cref="Run"/> is the worker-thread entry point (progress,
+/// cancellation, and the opt-in floor-pruned <see cref="ExactSearch"/> over the
+/// whole inventory); <see cref="Optimize"/> is its synchronous Normal wrapper.
 ///
 /// A static, UnityEngine-free type (not a <c>Plugin</c> partial) so the algorithm
 /// is independently unit-testable.
@@ -46,205 +49,116 @@ internal static class ModuleOptimizerEngine
 {
     internal const int SlotCount = 5;
 
-    // Candidate pool size after the total-score prefilter (AutoMod uses a tunable
-    // enumeration count). 40 keeps C(40,5)=658,008 cheap (~sub-second). NOTE: a
-    // combined-sum-only ranking is NOT sufficient on its own to satisfy floors —
-    // an abundant/high-rolling target attr can dominate the combined ranking and
-    // starve a scarcer floored attr out of the pool entirely (task-8). Prefilter
-    // therefore reserves room per floored attr (see FloorReserveCount) BEFORE
-    // filling the remaining slots by combined-sum, so the pool can satisfy any
-    // floor the inventory can actually reach.
-    private const int PrefilterCount = 40;
-
-    // Per floored attr, the top this-many candidates ranked by THAT attr alone
-    // are reserved into the pool ahead of the ordinary combined-sum fill. A
-    // floor can be cleared by at most SlotCount modules, so reserving 10 leaves
-    // slack even after ties/near-misses, while capping worst-case reservation
-    // at FloorReserveCount * (number of floored attrs).
-    private const int FloorReserveCount = 10;
-
     /// <summary>
-    /// Runs the optimizer: filter by category mask, prefilter to the top
-    /// <see cref="PrefilterCount"/> — reserving room per floored attr in
-    /// <paramref name="minSums"/> before filling the rest by summed target-attr
-    /// value (see <see cref="Prefilter"/>) — enumerate all SlotCount-combinations
-    /// of that pool, drop any that fail the min-attr-sum floors, score the
-    /// survivors by combat power, and return the top <paramref name="topN"/> by
-    /// score (desc, stable). An empty list means either too few candidates or no
-    /// combo cleared the floors.
+    /// Runs the optimizer in Normal mode (<see cref="NormalSearch"/>): filter by
+    /// category mask, drop sets that fail the min-attr-sum floors, and return
+    /// the top <paramref name="topN"/> distinct sets by combat power (desc;
+    /// ties in discovery order). An empty list means either too few candidates
+    /// or no set cleared the floors.
     /// </summary>
+    /// <param name="seedUuids">
+    /// Modules always placed in the pool (the caller passes the currently
+    /// equipped set), so a worn set that already clears the floors can never be
+    /// reported as impossible. Uuids missing from the inventory or outside
+    /// <paramref name="categoryMask"/> are ignored; seeds count toward the pool size.
+    /// </param>
     internal static List<ModuleCombo> Optimize(
         ModuleSnapshot inventory,
         IReadOnlyList<int> targetIds,
         int categoryMask,
         int topN,
-        IReadOnlyDictionary<int, int>? minSums = null)
+        IReadOnlyDictionary<int, int>? minSums = null,
+        IReadOnlyCollection<long>? seedUuids = null)
     {
-        var candidates = inventory.Modules
-            .Where(m => CategoryInMask(m.Category, categoryMask))
-            .ToList();
-        if (candidates.Count < SlotCount)
+        // Synchronous wrapper over Run (Normal mode, no progress consumer, not
+        // cancellable) kept for the existing call site and tests.
+        var request = new OptimizeRequest(
+            inventory.Modules, targetIds, categoryMask, topN,
+            minSums ?? new Dictionary<int, int>(), seedUuids ?? Array.Empty<long>(),
+            OptimizeMode.Normal, ExactTimeLimitSeconds: 0);
+        return Run(request, new OptimizeProgress(), CancellationToken.None).Combos;
+    }
+
+    /// <summary>
+    /// Thread-safe, UnityEngine-free entry point, built to run on a worker
+    /// thread: it only reads <paramref name="req"/> and writes
+    /// <paramref name="progress"/> (Volatile, in batches) while the UI thread
+    /// polls it. Normal mode is <see cref="NormalSearch"/>. Exact
+    /// mode (see <see cref="ExactSearch"/>) searches every category-filtered
+    /// module, falling back to Normal when there are no floors to prune on or
+    /// when it runs past <see cref="OptimizeRequest.ExactTimeLimitSeconds"/>.
+    /// A cancelled <paramref name="ct"/> ends either phase within a few ms with
+    /// <see cref="OptimizeOutcome.Cancelled"/> and an empty list.
+    /// </summary>
+    /// <param name="tuning">Normal-mode knobs; null = <see cref="NormalTuning.Default"/> (tests pass a scaled-down set).</param>
+    internal static OptimizeResult Run(OptimizeRequest req, OptimizeProgress progress, CancellationToken ct,
+        NormalTuning? tuning = null)
+    {
+        var started = Stopwatch.GetTimestamp();
+        if (ct.IsCancellationRequested) return Cancelled(started, req.Mode, checkedCount: 0);
+
+        var candidates = new List<ModuleInfo>(req.Modules.Count);
+        foreach (var module in req.Modules)
         {
-            return new List<ModuleCombo>();
+            if (CategoryInMask(module.Category, req.CategoryMask)) candidates.Add(module);
         }
 
-        var pool = Prefilter(candidates, targetIds, PrefilterCount, minSums);
-        return EnumerateTopCombos(pool, targetIds, topN, minSums);
+        var outcome = OptimizeOutcome.Completed;
+        if (req.Mode == OptimizeMode.Exact)
+        {
+            if (!HasActiveFloor(req.MinSums))
+            {
+                // Nothing to prune on: exact would walk all C(n,5) combos.
+                outcome = OptimizeOutcome.ExactNoFloorsFellBack;
+            }
+            else
+            {
+                var exact = ExactSearch.Run(candidates, req, progress, ct, started);
+                if (exact is not null) return exact;
+                outcome = OptimizeOutcome.ExactLimitFellBack;
+            }
+        }
+
+        if (candidates.Count < SlotCount)
+        {
+            progress.Begin(0, isExact: false);
+            progress.Report(0, 0, 1f);
+            return new OptimizeResult(new List<ModuleCombo>(), outcome, 0, ElapsedSeconds(started), OptimizeMode.Normal);
+        }
+
+        return NormalSearch.Run(candidates, req, progress, ct, started, outcome, tuning ?? NormalTuning.Default);
+    }
+
+    // checkedCount = leaves the cancelled phase had examined, so the log shows the real work done (it used to be a
+    // hardcoded 0: a cancelled exact search logged checked=0 after the progress UI had shown ~590M checked).
+    internal static OptimizeResult Cancelled(long started, OptimizeMode mode, long checkedCount)
+        => new(new List<ModuleCombo>(), OptimizeOutcome.Cancelled, checkedCount, ElapsedSeconds(started), mode);
+
+    internal static double ElapsedSeconds(long startedTimestamp)
+        => (Stopwatch.GetTimestamp() - startedTimestamp) / (double)Stopwatch.Frequency;
+
+    private static bool HasActiveFloor(IReadOnlyDictionary<int, int>? minSums)
+    {
+        if (minSums is null) return false;
+        foreach (var kv in minSums)
+        {
+            if (kv.Value > 0) return true;
+        }
+        return false;
     }
 
     private static bool CategoryInMask(ModuleCategory category, int mask)
         => (mask & (1 << ((int)category - 1))) != 0;
 
-    // Two-phase pool build: (1) reserve up to FloorReserveCount candidates per
-    // floored attr — ranked by THAT attr alone — so a scarce floor can never be
-    // starved out by an unrelated target attr dominating the combined ranking;
-    // (2) fill the remaining slots (up to `count` total) by the ordinary
-    // combined-sum-of-target-attrs ranking (or all parts when no targets are
-    // selected — AutoMod's no-target fallback), skipping anything already
-    // reserved. With no floored attrs, step 1 reserves nothing and this is
-    // byte-identical to the pre-fix single-phase ranking. Stable tiebreak by
-    // Uuid throughout so the pool is deterministic.
-    private static List<ModuleInfo> Prefilter(
-        List<ModuleInfo> candidates, IReadOnlyList<int> targetIds, int count,
-        IReadOnlyDictionary<int, int>? minSums)
+    internal static int ClampToInt(long value) => value > int.MaxValue ? int.MaxValue : (int)value;
+
+    /// <summary>C(n, k) as a long (0 when k is out of range).</summary>
+    internal static long Choose(int n, int k)
     {
-        var hasTargets = targetIds.Count > 0;
-        var targetSet = hasTargets ? new HashSet<int>(targetIds) : null;
-
-        var pool = ReserveFloorCandidates(candidates, minSums, count);
-        var remaining = count - pool.Count;
-        if (remaining <= 0) return pool;
-
-        var reservedUuids = pool.Count > 0 ? new HashSet<long>(pool.Select(m => m.Uuid)) : null;
-        pool.AddRange(candidates
-            .Where(m => reservedUuids is null || !reservedUuids.Contains(m.Uuid))
-            .OrderByDescending(m => SumForPrefilter(m, targetSet))
-            .ThenByDescending(m => m.Uuid)
-            .Take(remaining));
-
-        return pool;
-    }
-
-    // Reserves, per attr with a floor (minSums value > 0), the top
-    // FloorReserveCount candidates carrying a non-zero value for that attr
-    // (ranked desc by that attr's own value, Uuid-desc tiebreak). A module
-    // reserved by two floors counts once. Never returns more than `cap`
-    // entries — defensive against pathological inputs with more floored
-    // attrs than the pool can hold (worst case exercised by task-8's
-    // overflow-guard test: 4 floors * 10 reserves = 40 = the whole pool).
-    private static List<ModuleInfo> ReserveFloorCandidates(
-        List<ModuleInfo> candidates, IReadOnlyDictionary<int, int>? minSums, int cap)
-    {
-        var reserved = new List<ModuleInfo>();
-        if (minSums is null) return reserved;
-
-        var seenUuids = new HashSet<long>();
-        // Ascending attrId: truncation under reservation overflow must not depend on Dictionary insertion order.
-        foreach (var attrId in minSums.Where(kv => kv.Value > 0).Select(kv => kv.Key).OrderBy(id => id))
-        {
-            if (reserved.Count >= cap) break;
-
-            var topForAttr = candidates
-                .Where(m => AttrValue(m, attrId) > 0)
-                .OrderByDescending(m => AttrValue(m, attrId))
-                .ThenByDescending(m => m.Uuid)
-                .Take(FloorReserveCount);
-            foreach (var module in topForAttr)
-            {
-                if (reserved.Count >= cap) break;
-                if (seenUuids.Add(module.Uuid)) reserved.Add(module);
-            }
-        }
-        return reserved;
-    }
-
-    private static int SumForPrefilter(ModuleInfo module, HashSet<int>? targetSet)
-    {
-        var sum = 0;
-        foreach (var part in module.Parts)
-        {
-            if (targetSet is null || targetSet.Contains(part.AttrId)) sum += part.Value;
-        }
-        return sum;
-    }
-
-    private static int AttrValue(ModuleInfo module, int attrId)
-    {
-        var sum = 0;
-        foreach (var part in module.Parts)
-        {
-            if (part.AttrId == attrId) sum += part.Value;
-        }
-        return sum;
-    }
-
-    // Enumerate every SlotCount-combination of the prefiltered pool via an
-    // iterative lexicographic index array (replaces the former literal 4-deep
-    // nested loops, so the slot count lives in exactly one constant). Attr sums
-    // are accumulated into two REUSED dictionaries per candidate; scoring and
-    // ModuleCombo materialization happen only for combos that clear the
-    // min-attr-sum floors — not for all C(n,k) candidates. OrderByDescending is
-    // stable, so ties preserve enumeration order (index-ascending over the pool).
-    private static List<ModuleCombo> EnumerateTopCombos(
-        List<ModuleInfo> pool,
-        IReadOnlyList<int> targetIds,
-        int topN,
-        IReadOnlyDictionary<int, int>? minSums)
-    {
-        var combos = new List<ModuleCombo>();
-        var n = pool.Count;
-        var k = SlotCount;
-        var idx = new int[k];
-        for (var i = 0; i < k; i++) idx[i] = i;
-        var breakdown = new Dictionary<int, int>();              // all attrs — combat-power input
-        var totals = new Dictionary<int, int>(targetIds.Count);  // target attrs — floor gate + preview
-
-        while (true)
-        {
-            AccumulateSums(pool, idx, targetIds, breakdown, totals);
-            if (MeetsMinSums(totals, minSums))
-            {
-                var modules = new ModuleInfo[k];
-                for (var i = 0; i < k; i++) modules[i] = pool[idx[i]];
-                combos.Add(new ModuleCombo(
-                    modules, CombatPower.Score(breakdown), new Dictionary<int, int>(totals)));
-            }
-
-            // Advance to the next lexicographic combination; done when the
-            // leftmost index can no longer move.
-            var pos = k - 1;
-            while (pos >= 0 && idx[pos] == n - k + pos) pos--;
-            if (pos < 0) break;
-            idx[pos]++;
-            for (var i = pos + 1; i < k; i++) idx[i] = idx[i - 1] + 1;
-        }
-
-        return combos
-            .OrderByDescending(combo => combo.Score)
-            .Take(topN)
-            .ToList();
-    }
-
-    // Recompute the per-attr sums for the candidate at `idx`: `breakdown` gets
-    // every attr (combat-power input), `totals` only the target attrs (floor
-    // gate + ProjectedAttrTotals). Both are cleared and refilled — reused
-    // across candidates to avoid per-candidate garbage.
-    private static void AccumulateSums(
-        List<ModuleInfo> pool, int[] idx, IReadOnlyList<int> targetIds,
-        Dictionary<int, int> breakdown, Dictionary<int, int> totals)
-    {
-        breakdown.Clear();
-        totals.Clear();
-        foreach (var id in targetIds) totals[id] = 0;
-        for (var i = 0; i < idx.Length; i++)
-        {
-            foreach (var part in pool[idx[i]].Parts)
-            {
-                breakdown.TryGetValue(part.AttrId, out var prev);
-                breakdown[part.AttrId] = prev + part.Value;
-                if (totals.ContainsKey(part.AttrId)) totals[part.AttrId] += part.Value;
-            }
-        }
+        if (k < 0 || k > n) return 0;
+        long result = 1;
+        for (var i = 1; i <= k; i++) result = result * (n - k + i) / i;
+        return result;
     }
 
     /// <summary>

@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
 using Stellar.Abstractions.Domain;
 using Stellar.Abstractions.Domain.Inventory;
 using Stellar.Abstractions.Plugins;
@@ -11,32 +9,36 @@ using UnityEngine;
 namespace Stellar.ModuleOptimizer;
 
 /// <summary>
-/// Two-window module equipment optimizer. The Targets window lets the user pick
-/// attribute goals and a category mask; Optimize then enumerates every 5-combination
-/// of the filtered <see cref="IInventory"/> pool, scores each with the
-/// <see cref="CombatPower"/> model, and shows the top-N ranked combos in a Results
-/// window. Apply drives a confirm → run → done/failed state machine that equips the
-/// chosen combo through the game's own RPC dispatcher (<see cref="IModuleEquip"/>).
-/// Demonstrates interactive multi-window uGUI layouts, inventory change events, and
-/// a non-trivial game-API action flow with user confirmation.
+/// Two-window module equipment optimizer in the house style (Stellar Design Language, approved prototype
+/// <c>_scratch/prototypes/module-optimizer-redesign-A-APPROVED.html</c>). The Setup window picks the module
+/// categories, the target attributes (each with an optional minimum total) and how many combos to show; Optimize
+/// then searches the inventory on a worker thread (<see cref="ModuleOptimizerEngine.Run"/>, Plugin.Search.cs),
+/// scores combos with the <see cref="CombatPower"/> model, and shows the top-N as result cards in the Results
+/// window. Apply drives a confirm → run → done/failed state machine that equips the chosen combo through the
+/// game's own RPC dispatcher (<see cref="IModuleEquip"/>).
 ///
-/// Hotkey: <b>F5</b> (toggles the Targets window).
+/// Hotkey: <b>F5</b> (toggles the Setup window).
 ///
 /// Persistence keys (single config file
 /// <c>&lt;plugin-dir&gt;/stellar.moduleoptimizer.config.json</c>):
-///   targets.attr_ids       int[]                 selected target attribute IDs (ordered)
-///   targets.category_mask  int                   Attack=1 | Assist=2 | Defend=4 (default 7)
-///   targets.min_sums       {string:int}          per-attrId min TOTAL the final combo must reach
-///   targets.top_n          int                   number of result combos to show (default 10, clamped 1..50)
-///   window.targets_visible bool
-///   window.results_visible bool
+///   targets.attr_ids          int[]         selected target attribute IDs (ordered)
+///   targets.category_mask     int           Attack=1 | Assist=2 | Defend=4 (default 7)
+///   targets.min_sums          {string:int}  per-attrId min TOTAL the final combo must reach
+///   targets.top_n             int           number of result combos to show (default 10, clamped 1..50)
+///   search.exact              bool          opt-in exact search over every module, pruned on the minimums
+///                                           (default false; needs at least one minimum, else Normal runs)
+///   search.exact_time_limit_s int           seconds the exact search may run before Normal runs instead
+///                                           (default 30, clamped 1..600)
+///   window.targets_visible    bool
+///   window.results_visible    bool
+/// The <c>search</c> keys have no UI; edit the file (they reload live).
 /// </summary>
 public sealed partial class Plugin : IStellarPlugin
 {
     public string Name => "ModuleOptimizer";
 
     // ---- Window constants ---------------------------------------------------
-    private const float TargetsWidth = 340f;
+    private const float SetupWidth   = 360f;
     private const float ResultsWidth = 560f;
 
     // Element-tree slot caps (built once; the visible count drives SetActive). The
@@ -44,8 +46,6 @@ public sealed partial class Plugin : IStellarPlugin
     // picker entry with headroom. Combo slots cover the top-N max.
     private const int MaxAttrSlots = 32;
     private const int MaxComboSlots = TopNMax;
-    private const int MaxPreviewAttrs = 32;
-    private const int MaxPlanLines = SlotCount;
 
     // Apply state timings.
     private const float ConfirmTimeoutS       = 3.0f;
@@ -63,8 +63,8 @@ public sealed partial class Plugin : IStellarPlugin
 
     private const int CategoryMaskDefault = 7;   // Attack | Assist | Defend
 
-    // Equip slots — alias of the optimizer engine's constant so the UI footer /
-    // empty-state read a single source of truth.
+    // Equip slots — alias of the optimizer engine's constant so the UI reads a
+    // single source of truth.
     private const int SlotCount = ModuleOptimizerEngine.SlotCount;
 
     // Result-count bounds. AutoMod returns a configurable top-N; the Results
@@ -73,23 +73,18 @@ public sealed partial class Plugin : IStellarPlugin
     private const int TopNMin = 1;
     private const int TopNMax = 50;
 
-    // ---- Semantic colours (carried over from the IMGUI build) ---------------
-    private static readonly ColorRgba SuccessColor  = new(0.30f, 0.85f, 0.40f, 1f);
-    private static readonly ColorRgba WarnColor     = new(0.95f, 0.78f, 0.30f, 1f);
-    private static readonly ColorRgba ErrorColor    = new(0.95f, 0.40f, 0.40f, 1f);
-    private static readonly ColorRgba DeltaPosColor = new(0.30f, 0.85f, 0.40f, 1f);
-    private static readonly ColorRgba DeltaNegColor = new(0.95f, 0.40f, 0.40f, 1f);
-    private static readonly ColorRgba ProgressFill  = new(0.40f, 0.70f, 0.95f, 1f);
-
     // ---- Services + config --------------------------------------------------
     private readonly IPluginServices _services;
     private readonly ILocalization _loc;
     private readonly IConfigSection _targetsSection;
+    private readonly IConfigSection _searchSection;
     private readonly IConfigSection _windowSection;
 
     // ---- Framework-managed windows + hotkey ---------------------------------
     private IWindowControl _mainWindow = null!;
     private IWindowControl _resultsWindow = null!;
+    private WindowPlacer _resultsPlacer = null!;
+    private WindowPlacer _setupPlacer = null!;
     private IHotkeyAction _toggleAction = null!;
     private IDisposable _launcherEntry = null!;
 
@@ -100,23 +95,12 @@ public sealed partial class Plugin : IStellarPlugin
     // Optional hard min-attr-sum floors (AutoMod's -mas), keyed by AttrId.
     private readonly Dictionary<int, int> _minSums = new();
 
-    // Result-combo count the user wants (clamped to [TopNMin, TopNMax]).
+    // Result-count the user wants (clamped to [TopNMin, TopNMax]).
     private int _topN = TopNDefault;
-
-    // ---- Picker popup state -------------------------------------------------
-    private bool _pickerOpen;
-    private string _pickerSearch = string.Empty;
-
-    // Picker visible list: inventory AttrIds minus current targets, name-sorted,
-    // filtered by the search box. Rebuilt on inventory change / target edit /
-    // search keystroke so the picker List Funcs index a cached list rather than
-    // scanning + filtering the inventory each poll.
-    private readonly List<int> _pickerVisible = new();
 
     // ---- Optimizer results --------------------------------------------------
     private List<ModuleCombo> _combos = new();
     private int _lastCandidateCount;
-    private int _previewRow = -1;           // -1 = no preview open
     private int _preApplyEquippedScore;
     private bool _haveOptimized;
 
@@ -135,6 +119,7 @@ public sealed partial class Plugin : IStellarPlugin
         _loc = services.Localization;
 
         _targetsSection = _services.Config.GetSection("targets");
+        _searchSection = _services.Config.GetSection("search");
         _windowSection = _services.Config.GetSection("window");
 
         _services.Log.Info("[ModuleOptimizer] plugin constructed");
@@ -148,6 +133,7 @@ public sealed partial class Plugin : IStellarPlugin
         _services.Inventory.InventoryChanged += OnInventoryChanged;
         _services.Framework.Update += OnUpdate;
         _services.Config.SectionChanged += OnConfigChanged;
+        _loc.LanguageChanged += OnLanguageChanged;
     }
 
     private void BuildWindows()
@@ -159,14 +145,15 @@ public sealed partial class Plugin : IStellarPlugin
             new WindowSpec(
                 Id:          "moduleoptimizer.main",
                 Title:       _loc.T("mo.window.title"),
-                DefaultRect: new WindowRect(1218f, 514f, TargetsWidth, 0f),
+                DefaultRect: new WindowRect(1218f, 514f, SetupWidth, 0f),
                 Category:    WindowCategory.Tools,
                 Style:       WindowPanelStyle.GlassMenu)
             { StartVisible = targetsVisibleAtBoot, Closable = true, Draggable = true,
+              TitleProvider = () => _loc.T("mo.window.title"),
               // Gameplay tool: operates on live equipment/inventory, so draw only while in-world.
               ShouldRender = () => _services.ClientState.Phase == GamePhase.World
                                    && (_services.ClientState.UiState & GameUIState.Loading) == 0 },
-            BuildTargetsRoot(),
+            BuildSetupRoot(),
             OnClose: () => HideAndPersist(_mainWindow!, "targets_visible")));
 
         _resultsWindow = _services.Windows.Register(new WindowRegistration(
@@ -177,15 +164,22 @@ public sealed partial class Plugin : IStellarPlugin
                 Category:    WindowCategory.Tools,
                 Style:       WindowPanelStyle.GlassMenu)
             { StartVisible = resultsVisibleAtBoot, Closable = true, Draggable = true,
+              TitleProvider = () => _loc.T("mo.results.title"),
               // Results panel for the same in-world optimization flow.
               ShouldRender = () => _services.ClientState.Phase == GamePhase.World
                                    && (_services.ClientState.UiState & GameUIState.Loading) == 0 },
             BuildResultsRoot(),
             OnClose: () =>
             {
+                // Closing Results does NOT cancel a running search (only Cancel / Dispose do).
                 HideAndPersist(_resultsWindow!, "results_visible");
                 CancelApplyOnWindowClose();
             }));
+
+        // Child windows open in front, BESIDE the window they were opened from — not centred on it, which covered it
+        // completely (user request 2026-12-23): Results to the right of Setup, Setup to the left of Results.
+        _resultsPlacer = new WindowPlacer(_services.Framework, _resultsWindow, WindowPlacer.BesideOf(_mainWindow, preferRight: true));
+        _setupPlacer = new WindowPlacer(_services.Framework, _mainWindow, WindowPlacer.BesideOf(_resultsWindow, preferRight: false));
 
         _toggleAction = _services.Hotkeys.DeclareAction(
             new HotkeyAction(
@@ -206,26 +200,18 @@ public sealed partial class Plugin : IStellarPlugin
         });
     }
 
-    private static byte[]? LoadIconPng()
-    {
-        try
-        {
-            using var s = typeof(Plugin).Assembly
-                .GetManifestResourceStream("Stellar.ModuleOptimizer.modopt-icon.png");
-            if (s == null) return null;
-            using var ms = new System.IO.MemoryStream();
-            s.CopyTo(ms);
-            return ms.ToArray();
-        }
-        catch { return null; }
-    }
+    private static byte[]? LoadIconPng() => CachedPng("modopt-icon.png");
 
     public void Dispose()
     {
+        DisposeSearch();
+        _loc.LanguageChanged -= OnLanguageChanged;
         _services.Config.SectionChanged -= OnConfigChanged;
         _services.Framework.Update -= OnUpdate;
         _services.Inventory.InventoryChanged -= OnInventoryChanged;
 
+        _resultsPlacer.Stop();
+        _setupPlacer.Stop();
         _launcherEntry.Dispose();
         _toggleAction.Dispose();
         _resultsWindow.Remove();
@@ -247,9 +233,18 @@ public sealed partial class Plugin : IStellarPlugin
         _windowSection.Save();
     }
 
-    private void ShowAndPersist(IWindowControl window, string key)
+    // Optimize → Results: open it to the right of Setup (left if no room) and in front; if it is already open, leave it
+    // where the player put it and only bring it in front (CLAUDE.md Rule 5 exception: re-opening an already-visible
+    // child from its parent).
+    private void OpenResultsFromSetup() => OpenChild(_resultsWindow, _resultsPlacer, "results_visible");
+
+    // "Adjust targets" → Setup, the same way, to the left of Results (right if no room).
+    private void OpenSetupFromResults() => OpenChild(_mainWindow, _setupPlacer, "targets_visible");
+
+    private void OpenChild(IWindowControl window, WindowPlacer placer, string key)
     {
-        window.SetVisible(true);
+        if (window.IsShown) window.BringToFront();
+        else placer.Open();
         _windowSection.Set(key, true);
         _windowSection.Save();
     }
@@ -258,6 +253,8 @@ public sealed partial class Plugin : IStellarPlugin
     {
         var now = _services.Framework.TimeNow;
         AdvanceApplyState(now);
+        WatchApplyState();
+        TickSearchProgress(now);
 
         // Lazy availability flip: IInventory has no "became available" event, so
         // cheaply watch the bool and re-snapshot when it changes (no per-frame scan).
@@ -273,10 +270,10 @@ public sealed partial class Plugin : IStellarPlugin
         _equippedCacheDirty = true;
         RefreshInventorySnapshot();
         RebuildPickerSource();
-        if (_previewRow >= 0) RebuildPreview();
+        if (_detailsRow >= 0) RebuildDetails();
     }
 
-    // Cache the inventory-derived display counts so the Targets footer Funcs read
+    // Cache the inventory-derived display counts so the Setup Funcs read
     // cached ints instead of scanning the snapshot each poll.
     private void RefreshInventorySnapshot()
     {
@@ -285,9 +282,8 @@ public sealed partial class Plugin : IStellarPlugin
         _invModuleCount = snap?.Modules.Count ?? 0;
         _invEquippedSlotCount = _services.Inventory.GetEquipped()?.ModuleUuidsBySlot.Count ?? 0;
         _maskCount = (_invAvailable && snap is not null) ? CountInMask(snap) : 0;
+        BumpUi();
     }
-
-    private bool CanOptimize => _invAvailable && _targetIds.Count > 0 && _maskCount >= SlotCount;
 
     private static int ClampTopN(int value) => Mathf.Clamp(value, TopNMin, TopNMax);
 
@@ -304,16 +300,8 @@ public sealed partial class Plugin : IStellarPlugin
     {
         if (value <= 0) _minSums.Remove(attrId);
         else _minSums[attrId] = value;
+        _minSumGen++;   // the Setup "no minimum" hint re-derives (Plugin.Setup.cs)
         PersistTargets();
-    }
-
-    private bool HasActiveMinSums()
-    {
-        foreach (var kv in _minSums)
-        {
-            if (kv.Value > 0) return true;
-        }
-        return false;
     }
 
     private void AddTarget(int attrId)
@@ -344,67 +332,13 @@ public sealed partial class Plugin : IStellarPlugin
         RefreshInventorySnapshot();
     }
 
-    // ---- Shared helpers -----------------------------------------------------
-
-    private string? ResolveAttrName(int attrId)
+    private int CountInMask(ModuleSnapshot snap)
     {
-        var name = _services.GameData.Combat.GetAttribute(attrId)?.Name;
-        if (!string.IsNullOrEmpty(name)) return name;
-        name = _services.GameData.Combat.GetAttributeProfile(attrId)?.Name;
-        if (!string.IsNullOrEmpty(name)) return name;
-        return ModuleAttrName(attrId);
-    }
-
-    // Compact attribute label for combo slot lines — short name if available.
-    private string ResolveAttrShort(int attrId)
-    {
-        var info = _services.GameData.Combat.GetAttribute(attrId);
-        if (info is { ShortName: { Length: > 0 } sn }) return sn;
-        var name = info?.Name ?? _services.GameData.Combat.GetAttributeProfile(attrId)?.Name;
-        if (string.IsNullOrEmpty(name)) name = ModuleAttrName(attrId);
-        return string.IsNullOrEmpty(name) ? "#" + attrId.ToString(CultureInfo.InvariantCulture) : name!;
-    }
-
-    private string ResolveAttrNameOrId(int attrId)
-    {
-        var name = ResolveAttrName(attrId);
-        if (!string.IsNullOrEmpty(name)) return name!;
-        LogOrphanAttr(attrId);
-        return "#" + attrId.ToString(CultureInfo.InvariantCulture);
-    }
-
-    // Union of all AttrIds in the inventory snapshot minus current targets, sorted
-    // by resolved name and filtered by the search box. Cached in _pickerVisible;
-    // rebuilt on inventory/target change + each search keystroke.
-    private void RebuildPickerSource()
-    {
-        _pickerVisible.Clear();
-        var seen = new HashSet<int>();
-        var snap = _services.Inventory.GetModules();
-        if (snap is not null)
+        var n = 0;
+        foreach (var m in snap.Modules)
         {
-            foreach (var m in snap.Modules)
-            {
-                foreach (var p in m.Parts) seen.Add(p.AttrId);
-            }
+            if ((_categoryMask & (1 << ((int)m.Category - 1))) != 0) n++;
         }
-        if (seen.Count == 0)
-        {
-            foreach (var id in _targetIds) seen.Add(id);
-        }
-        var trimmed = (_pickerSearch ?? string.Empty).Trim();
-        foreach (var id in seen)
-        {
-            if (_targetIds.Contains(id)) continue;   // already a target
-            if (trimmed.Length > 0)
-            {
-                var name = ResolveAttrName(id) ?? "#" + id.ToString(CultureInfo.InvariantCulture);
-                if (name.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            }
-            _pickerVisible.Add(id);
-        }
-        _pickerVisible.Sort((a, b) => string.Compare(
-            ResolveAttrName(a) ?? "#" + a, ResolveAttrName(b) ?? "#" + b,
-            StringComparison.OrdinalIgnoreCase));
+        return n;
     }
 }

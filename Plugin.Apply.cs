@@ -50,39 +50,11 @@ public sealed partial class Plugin
     private float _foreignPromptAt;
     private TaskCompletionSource<bool>? _foreignContinue;
 
-    // Confirm-footer snapshot (taken on Idle→Confirm so the footer Funcs read a
-    // cached plan rather than re-diffing the combo each poll).
-    private readonly List<string> _confirmStepLines = new(SlotCount);
+    // Confirm-panel snapshot (taken on Idle→Confirm so the panel Funcs read a
+    // cached line rather than re-diffing the combo each poll). The per-card Apply
+    // pill (label, enablement) lives with the card: Plugin.Results.Card.cs.
+    private string _confirmSummary = string.Empty;
     private int _confirmSlotCount;
-
-    // ---- Per-row Apply button (element tree, built in BuildComboSlots) -------
-
-    // The Apply button's label + enablement track the live state machine: a row
-    // that's already equipped shows a disabled "─────"; the row mid-confirm shows
-    // "Confirm"; every row freezes during Confirm/Running on any row.
-    private HudElement BuildApplyButton(int idx) => new ButtonElement(
-        () => ApplyButtonLabel(idx),
-        () => { if (idx < _combos.Count) OnApplyClicked(idx, _combos[idx]); },
-        Enabled: () => ApplyButtonEnabled(idx),
-        Width: 70f);
-
-    private bool IsConfirmRow(int idx) => _applyState == ApplyState.Confirm && _applyComboIndex == idx;
-
-    private string ApplyButtonLabel(int idx)
-    {
-        if (idx >= _combos.Count) return "Apply";
-        if (IsAlreadyEquipped(_combos[idx]) && !IsConfirmRow(idx)) return "─────";
-        return IsConfirmRow(idx) ? "Confirm" : "Apply";
-    }
-
-    private bool ApplyButtonEnabled(int idx)
-    {
-        if (idx >= _combos.Count) return false;
-        if (IsConfirmRow(idx)) return true;
-        if (IsAlreadyEquipped(_combos[idx])) return false;
-        var applyActive = _applyState is ApplyState.Confirm or ApplyState.Running;
-        return !applyActive && _services.ModuleEquip.IsAvailable && _services.Inventory.IsAvailable;
-    }
 
     private void OnApplyClicked(int index, ModuleCombo combo)
     {
@@ -101,24 +73,24 @@ public sealed partial class Plugin
         }
     }
 
-    // Cache the install-step lines + slot count for the Confirm footer display.
+    // Cache the slot count + "Changes 3 slots: Slot 1, Slot 3, Slot 5" for the Confirm panel.
     private void SnapshotConfirmPlan(ModuleCombo combo)
     {
         var plan = BuildPlan(combo);
         _confirmSlotCount = CountSlots(plan);
-        _confirmStepLines.Clear();
+        var slots = new List<string>(SlotCount);
         foreach (var step in plan)
         {
-            if (step.Kind == StepKind.Install)
-                _confirmStepLines.Add($"   Slot {step.Slot}: → {step.ModuleName}");
+            if (step.Kind == StepKind.Install) slots.Add(_loc.TFormat("mo.details.slot", step.Slot));
         }
+        _confirmSummary = _loc.TFormat("mo.confirm.summary", _confirmSlotCount, string.Join(", ", slots));
     }
 
+    // "Optimize again" on the STOPPED panel: the same background search as the Setup window's Optimize.
     private void ReoptimizeFromFailed()
     {
         ResetApplyState();
-        var snap = _services.Inventory.GetModules();
-        if (snap is not null) RunOptimize(snap);
+        StartSearch();
     }
 
     // ---- State transitions --------------------------------------------------
@@ -177,7 +149,7 @@ public sealed partial class Plugin
 
         CancelApply();
         EnterFailed(Mathf.Max(1, _applyStepIndex), EquipResult.Cancelled,
-            "Window closed during apply.");
+            _loc.T("mo.apply.windowClosed"));
     }
 
     private void ResolveForeignPrompt(bool cont)

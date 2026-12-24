@@ -14,6 +14,7 @@ public sealed partial class Plugin
         LoadMinSums();
         _categoryMask = _targetsSection.Get<int>("category_mask", CategoryMaskDefault);
         _topN = ClampTopN(_targetsSection.Get<int>("top_n", TopNDefault));
+        LoadSearchConfig();   // Plugin.Search.cs
     }
 
     private void LoadTargetIds()
@@ -66,6 +67,13 @@ public sealed partial class Plugin
 
     private void OnConfigChanged(string sectionName)
     {
+        // search.exact / exact_time_limit_s / dump_snapshot have no UI: an external edit applies to the NEXT Optimize
+        // (a run in flight keeps the mode and limit it was started with).
+        if (sectionName == "search")
+        {
+            LoadSearchConfig();
+            return;
+        }
         if (sectionName != "targets") return;
 
         // External edit — rebuild target state from disk (UI design §3

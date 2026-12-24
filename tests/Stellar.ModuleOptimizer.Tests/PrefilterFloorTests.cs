@@ -46,51 +46,43 @@ public class PrefilterFloorTests
     }
 
     // --- Test 2: no-floor parity --------------------------------------------
-    // With no floored attrs, the reservation step must contribute nothing, so
-    // the pool must be byte-identical to the pre-fix "combined-sum desc,
-    // Uuid desc, take PrefilterCount" ranking — for BOTH null and all-zero
-    // minSums maps. n=41 is the minimal pool exceeding the (private)
-    // PrefilterCount=40, so the Take(40) boundary is actually exercised: the
-    // expected pool, computed by hand from the ranking rule, is every module
-    // except the single lowest-value one (index 0, value 1).
+    // With no floored attrs the floor reservation must contribute nothing, so
+    // a null and an all-zero minSums map build the SAME pool and return the
+    // same list. n = PoolSize + 1 exercises the size boundary: the attr
+    // reservations take the best carriers of A and B and the value fill the
+    // rest, so the pool is every module except the single lowest-value one
+    // (index 0, value 1) — no ties, so the Uuid tiebreak is never exercised.
+    // (Before the score-aware pool this pinned the old 40-module, target-sum
+    // ranking and checked that all C(40,5) sets came back.)
     [Fact]
-    public void Optimize_no_floors_matches_hand_computed_prefix_pool_for_null_and_allzero()
+    public void Optimize_no_floors_matches_hand_computed_pool_for_null_and_allzero()
     {
         const int attrA = 8101;
         const int attrB = 8102;
-        const int n = 41; // PrefilterCount(40) + 1: exercises the Take(40) boundary drop
+        var n = NormalTuning.Default.PoolSize + 1;
 
         var modules = Enumerable.Range(0, n)
             .Select(i => TestModules.Mod(parts: (i % 2 == 0 ? attrA : attrB, i + 1)))
-            .ToArray();
-        // Hand-computed expected pool: top 40 by (own) value, i.e. every module
-        // except the single lowest-value one (index 0, value 1) — no ties, so
-        // the Uuid tiebreak is never exercised here.
+            .ToList();
         var expectedPoolUuids = modules.Skip(1).Select(m => m.Uuid).ToHashSet();
-
         var targets = new List<int> { attrA, attrB };
-        var snap = TestModules.Snap(modules);
-        var expectedComboCount = TestModules.Choose(40, ModuleOptimizerEngine.SlotCount);
+        var allZero = new Dictionary<int, int> { [attrA] = 0, [attrB] = 0 };
 
-        var combosNull = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 700_000, minSums: null);
-        var combosAllZero = ModuleOptimizerEngine.Optimize(
-            snap, targets, AllCategories, topN: 700_000,
-            minSums: new Dictionary<int, int> { [attrA] = 0, [attrB] = 0 });
+        OptimizeRequest Req(Dictionary<int, int> floors)
+            => new(modules, targets, AllCategories, 50, floors, System.Array.Empty<long>(), OptimizeMode.Normal, 0);
+        var poolNull = PoolBuilder.Build(modules, Req(new Dictionary<int, int>()), NormalTuning.Default);
+        var poolAllZero = PoolBuilder.Build(modules, Req(allZero), NormalTuning.Default);
 
-        Assert.Equal(expectedComboCount, combosNull.Count);
-        Assert.Equal(expectedComboCount, combosAllZero.Count);
+        Assert.Equal(poolNull, poolAllZero);
+        Assert.Equal(expectedPoolUuids, poolNull.Select(i => modules[i].Uuid).ToHashSet());
 
-        var actualPoolFromNull = combosNull.SelectMany(c => c.Modules).Select(m => m.Uuid).ToHashSet();
-        var actualPoolFromAllZero = combosAllZero.SelectMany(c => c.Modules).Select(m => m.Uuid).ToHashSet();
-        Assert.Equal(expectedPoolUuids, actualPoolFromNull);
-        Assert.Equal(expectedPoolUuids, actualPoolFromAllZero);
-
-        // Same pool + same (untouched) scoring code => identical order too.
-        var orderedKeysNull = combosNull
-            .Select(c => string.Join(",", c.Modules.Select(m => m.Uuid))).ToList();
-        var orderedKeysAllZero = combosAllZero
-            .Select(c => string.Join(",", c.Modules.Select(m => m.Uuid))).ToList();
-        Assert.Equal(orderedKeysNull, orderedKeysAllZero);
+        var snap = TestModules.Snap(modules.ToArray());
+        var combosNull = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 50, minSums: null);
+        var combosAllZero = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 50, minSums: allZero);
+        Assert.Equal(50, combosNull.Count);
+        Assert.Equal(
+            combosNull.Select(c => string.Join(",", c.Modules.Select(m => m.Uuid))),
+            combosAllZero.Select(c => string.Join(",", c.Modules.Select(m => m.Uuid))));
     }
 
     // --- Test 3: two floored attrs ------------------------------------------
@@ -155,15 +147,18 @@ public class PrefilterFloorTests
         Assert.Empty(combos);
     }
 
-    // --- Test 5: reservation overflow guard ----------------------------------
-    // 4 floored attrs x FloorReserveCount(10) reserves = 40 = the whole
-    // PrefilterCount pool, leaving zero fill slots. A 5th, unfloored target
-    // attr carries an enormous value on 5 "decoy" modules that would dominate
-    // the ordinary combined-sum fill ranking if any room were left. Asserts:
-    // no exception/overflow, floors still satisfied, and the decoys never
-    // make it into the pool (because there is no room left to fill).
+    // --- Test 5: reservations can't consume the pool --------------------------
+    // 4 floored attrs x FloorReserveCount(10) = 40 = the whole PrefilterCount
+    // pool if uncapped. A 5th, unfloored target attr carries an enormous value
+    // on 5 "decoy" modules that top the ordinary combined-sum fill ranking.
+    // Reservations are capped at half the pool (round-robin: 5 per attr, the
+    // value-10..6 carriers), so the combined-sum fill always runs and the
+    // decoys DO enter the pool. Asserts: no exception/overflow, floors still
+    // satisfied, and decoys reach the results (the old version of this test
+    // asserted the opposite — the 40-slot reservation that starved multi-attr
+    // modules out of real inventories).
     [Fact]
-    public void Optimize_many_floors_never_overflow_prefilter_pool()
+    public void Optimize_many_floors_reservations_leave_room_for_combined_fill()
     {
         var floorIds = new[] { 9101, 9102, 9103, 9104 };
         var carrierGroups = floorIds
@@ -172,7 +167,7 @@ public class PrefilterFloorTests
                 .ToArray())
             .ToArray();
 
-        const int decoyId = 9105; // unfloored — would dominate the ordinary fill ranking if given room
+        const int decoyId = 9105; // unfloored — tops the ordinary combined-sum fill ranking
         var decoys = Enumerable.Range(0, 5)
             .Select(_ => TestModules.Mod(parts: (decoyId, 100_000)))
             .ToArray();
@@ -183,11 +178,13 @@ public class PrefilterFloorTests
         var targets = new List<int>(floorIds) { decoyId };
         var floors = floorIds.ToDictionary(id => id, _ => 10); // each satisfied by its single value=10 carrier
 
-        var combos = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 1000, floors);
+        var combos = ModuleOptimizerEngine.Optimize(snap, targets, AllCategories, topN: 700_000, floors);
 
         Assert.NotEmpty(combos);
         var decoyUuids = decoys.Select(m => m.Uuid).ToHashSet();
-        Assert.All(combos, c => Assert.True(c.Modules.All(m => !decoyUuids.Contains(m.Uuid))));
+        // 4 value-10 carriers clear every floor, leaving the 5th slot free —
+        // any decoy in the pool shows up there (topN covers every combo of 40).
+        Assert.Contains(combos.SelectMany(c => c.Modules), m => decoyUuids.Contains(m.Uuid));
         Assert.All(combos, c =>
         {
             foreach (var id in floorIds)
@@ -199,12 +196,14 @@ public class PrefilterFloorTests
 
     // --- Test 6: five-floored overflow + determinism -------------------------
     // 5 floored attrs with 11 carriers each (55 total > PrefilterCount 40), so
-    // ReserveFloorCandidates will overflow: truncation order depends on which
-    // attr is processed last when the cap is hit. Without canonical iteration
-    // (ascending attrId), different insertion orders of the minSums dict would
-    // truncate different attrs, yielding different pools and combos. With
-    // canonical order, the same attr is always truncated, yielding identical
-    // results. Asserts: (a) no exception on both insertion orders; (b) returned
+    // ReserveFloorCandidates hits its MaxFloorReservations(20) cap: round-robin
+    // gives each attr 4 picks and the combined-sum fill takes the other 20.
+    // Whenever the cap lands mid-round, which attr is truncated depends on
+    // iteration order: without canonical iteration (ascending attrId),
+    // different insertion orders of the minSums dict would truncate different
+    // attrs, yielding different pools and combos. With canonical order the
+    // result is identical either way.
+    // Asserts: (a) no exception on both insertion orders; (b) returned
     // combos (if any) satisfy all floors they can satisfy (attrs in the pool);
     // (c) determinism: both insertion orders (ascending then descending attrId)
     // yield identical combo uuid-set sequences.

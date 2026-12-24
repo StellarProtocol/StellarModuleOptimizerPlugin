@@ -36,8 +36,8 @@ public class ModuleOptimizerEngineTests
     [Fact]
     public void Optimize_full_prefilter_pool_enumerates_expected_combo_count()
     {
-        // PrefilterCount-sized pool — the real-world worst case, and the
-        // complexity canary the spec asks for: C(40,5)=658,008 at k=5.
+        // The old 40-module pool size (now under the 48 pool, so every set is
+        // enumerated): C(40,5)=658,008 at k=5, plus the local search on top.
         // A blow-up here shows up as a slow/failing test.
         var pool = DistinctPool(40);
         var combos = ModuleOptimizerEngine.Optimize(
