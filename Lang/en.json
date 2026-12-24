@@ -18,6 +18,7 @@
   "mo.calc.exactLine": "{0} checked · {1} matches",
   "mo.calc.normalLine": "{0} / {1} combinations",
   "mo.cancel": "Cancel",
+  "mo.card.also": "Also",
   "mo.card.apply": "Apply",
   "mo.card.details": "Details",
   "mo.card.equipped": "Equipped",
@@ -71,6 +72,7 @@
   "mo.results.needAtLeast": "Need at least {0} modules in the chosen categories.",
   "mo.results.noCombo": "No combination reaches all your minimums.",
   "mo.results.noCombo.hint": "Lower a minimum or turn on more categories.",
+  "mo.results.rankedNote": "Ranked by overall score. Targets without a minimum aren't required.",
   "mo.results.status.best": "● Best is {0} over what you wear · {1} combos",
   "mo.results.status.calculating": "Calculating…",
   "mo.results.status.cancelled": "Search cancelled.",
@@ -98,5 +100,7 @@
   "mo.targets.caption": "Targets",
   "mo.targets.hint": "minimum total (optional)",
   "mo.targets.minPlaceholder": "min",
+  "mo.targets.noMinimum.many": "{0} have no minimum, so they won't change the result. Set a minimum to require them.",
+  "mo.targets.noMinimum.one": "{0} has no minimum, so it won't change the result. Set a minimum to require it.",
   "mo.window.title": "Module Optimizer"
 }

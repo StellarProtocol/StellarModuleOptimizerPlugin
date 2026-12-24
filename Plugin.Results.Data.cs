@@ -22,6 +22,8 @@ public sealed partial class Plugin
 
     // Whether the last search ran with at least one active min-sum floor (picks the empty-state variant).
     private bool _hadMinSumFloors;
+    // Whether the last search had a target with NO minimum → the "Ranked by overall score…" line under the header.
+    private bool _runHasFreeTarget;
 
     private void RebuildEquippedCacheIfNeeded()
     {
@@ -135,7 +137,16 @@ public sealed partial class Plugin
     private int[] _cardGainSign = System.Array.Empty<int>();
     private string[][] _cardTagText = System.Array.Empty<string[]>();
     private bool[][] _cardTagMet = System.Array.Empty<bool[]>();
+    private bool[][] _cardTagDim = System.Array.Empty<bool[]>();
+    private string[][] _cardAlsoText = System.Array.Empty<string[]>();
     private int _cardGainGen = -1;
+
+    // "Also" row (approved prototype modopt-targets-hint): a muted "Also" label, then up to MaxAlsoChips chips of the
+    // combo's strong NON-target attributes (OptimizerText.PickAlsoAttrs). One row only; a chip that would not fit beside
+    // the label (long names in a wide locale) is dropped from the end rather than spill past the card edge.
+    private const int MaxAlsoChips = 3;
+    private const float AlsoLabelW = 38f;
+    private const float AlsoRowWidth = TagRowWidth - AlsoLabelW - TagGap;
 
     private void SnapshotComboStrings()
     {
@@ -144,7 +155,12 @@ public sealed partial class Plugin
         _cardScore = new string[n];
         _cardTagText = new string[n][];
         _cardTagMet = new bool[n][];
+        _cardTagDim = new bool[n][];
+        _cardAlsoText = new string[n][];
         PackTags(_runTags, _runTargetIds);
+        var totals = new Dictionary<int, int>();
+        var alsoIds = new int[MaxAlsoChips];
+        var alsoTotals = new int[MaxAlsoChips];
         for (var i = 0; i < n; i++)
         {
             var combo = _combos[i];
@@ -152,18 +168,46 @@ public sealed partial class Plugin
             _cardScore[i] = OptimizerText.Count(combo.Score);
             var tags = new string[_runTargetIds.Length];
             var met = new bool[_runTargetIds.Length];
+            var dim = new bool[_runTargetIds.Length];
             for (var t = 0; t < _runTargetIds.Length; t++)
             {
                 var id = _runTargetIds[t];
                 var value = combo.ProjectedAttrTotals.TryGetValue(id, out var v) ? v : 0;
                 tags[t] = ResolveAttrNameOrId(id) + " " + NumText(value);
                 met[t] = _runMinSums.TryGetValue(id, out var floor) && floor > 0 && value >= floor;
+                // A no-minimum target the set doesn't carry at all reads as "not required", not as a result.
+                dim[t] = value == 0 && OptimizerText.HasNoMinimum(_runMinSums, id);
             }
             _cardTagText[i] = tags;
             _cardTagMet[i] = met;
+            _cardTagDim[i] = dim;
+
+            // ProjectedAttrTotals only holds the targets, so the non-target totals come from the modules' parts.
+            totals.Clear();
+            AddParts(totals, combo.Modules);
+            _cardAlsoText[i] = AlsoChipTexts(OptimizerText.PickAlsoAttrs(totals, _runTargetIds, alsoIds, alsoTotals),
+                alsoIds, alsoTotals);
         }
         _cardGainGen = -1;
         BumpUi();
+    }
+
+    // "Crit Focus 20" per chip, trimmed to what fits one row beside the label (same width estimate as the tags).
+    private string[] AlsoChipTexts(int count, int[] ids, int[] values)
+    {
+        if (count == 0) return System.Array.Empty<string>();
+        var texts = new string[count];
+        var widths = new List<float>(count);
+        for (var k = 0; k < count; k++)
+        {
+            texts[k] = ResolveAttrNameOrId(ids[k]) + " " + NumText(values[k]);
+            widths.Add(OptimizerText.EstimateTextWidth(texts[k]) + 2f * 7f);
+        }
+        var rowStart = new int[1];
+        var rowCount = new int[1];
+        var fit = OptimizerText.PackRows(widths, AlsoRowWidth, TagGap, MaxAlsoChips, rowStart, rowCount) > 0 ? rowCount[0] : 0;
+        if (fit < count) System.Array.Resize(ref texts, fit);
+        return texts;
     }
 
     private void EnsureCardGains()
@@ -192,6 +236,14 @@ public sealed partial class Plugin
 
     private bool CardTagMet(int i, int t)
         => i < _cardTagMet.Length && t < _cardTagMet[i].Length && _cardTagMet[i][t];
+
+    private bool CardTagDim(int i, int t)
+        => i < _cardTagDim.Length && t < _cardTagDim[i].Length && _cardTagDim[i][t];
+
+    private int CardAlsoCount(int i) => i < _cardAlsoText.Length ? _cardAlsoText[i].Length : 0;
+
+    private string CardAlso(int i, int c)
+        => i < _cardAlsoText.Length && c < _cardAlsoText[i].Length ? _cardAlsoText[i][c] : "";
 
     private string EquippedTag(int t) { EnsureLiveTags(); return t < _equippedTagText.Length ? _equippedTagText[t] : ""; }
 }

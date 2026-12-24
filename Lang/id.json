@@ -18,6 +18,7 @@
   "mo.calc.exactLine": "{0} diperiksa · {1} cocok",
   "mo.calc.normalLine": "{0} / {1} kombinasi",
   "mo.cancel": "Batal",
+  "mo.card.also": "Juga",
   "mo.card.apply": "Terapkan",
   "mo.card.details": "Detail",
   "mo.card.equipped": "Terpasang",
@@ -71,6 +72,7 @@
   "mo.results.needAtLeast": "Perlu setidaknya {0} modul di kategori terpilih.",
   "mo.results.noCombo": "Tidak ada kombinasi yang mencapai semua minimum.",
   "mo.results.noCombo.hint": "Turunkan minimum atau nyalakan lebih banyak kategori.",
+  "mo.results.rankedNote": "Diurutkan menurut skor total. Target tanpa minimum tidak diwajibkan.",
   "mo.results.status.best": "● Terbaik {0} dari yang terpasang · {1} kombo",
   "mo.results.status.calculating": "Menghitung…",
   "mo.results.status.cancelled": "Pencarian dibatalkan.",
@@ -98,5 +100,7 @@
   "mo.targets.caption": "Target",
   "mo.targets.hint": "total minimum (opsional)",
   "mo.targets.minPlaceholder": "min",
+  "mo.targets.noMinimum.many": "{0} tidak punya minimum, jadi tidak mengubah hasil. Atur minimum untuk mewajibkannya.",
+  "mo.targets.noMinimum.one": "{0} tidak punya minimum, jadi tidak mengubah hasil. Atur minimum untuk mewajibkannya.",
   "mo.window.title": "Optimizer Modul"
 }

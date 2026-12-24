@@ -210,16 +210,30 @@ public sealed partial class Plugin
     // ── attribute tag ("Life Wave 20") ─────────────────────────────────────────────────────────────────────────────
     // A small round label on a 16 % accent wash; `met` adds a 1 px Success ring (that attribute's minimum is reached).
     // Hugs its text inside a Row. Plain text = the fixed 14 px body size (FontSize is ignored on Menu windows).
+    // `dim` (optional) draws the text Muted: a no-minimum target the set doesn't carry (it isn't required, not "broken").
     private const float TagHeight = 22f;
 
-    private HudElement Tag(Func<string> text, Func<bool> met) => new BubbleElement(new RowElement(new HudElement[]
+    private HudElement Tag(Func<string> text, Func<bool> met, Func<bool>? dim = null) => new BubbleElement(new RowElement(new HudElement[]
+        {
+            new SpacerElement(0f, TagHeight),
+            new TextElement(text, Color: () => dim != null && dim() ? MutedColor() : TextColor(), NoWrap: true),
+        }, Gap: 0.01f))
+    {
+        FillColorFn = () => Fill(Over(AccentColor() with { A = 0.16f }, CardColor())),
+        OutlineColorFn = () => met() ? SuccessColor() with { A = 0.55f } : (ColorRgba?)null,
+        CornerRadius = RoundRadius(TagHeight), PaddingX = 7f, PaddingY = 0f,
+    };
+
+    // ── "Also" chip ("Crit Focus 20") ─────────────────────────────────────────────────────────────────────────────
+    // Same size as a tag, but in a recessed well: the panel colour on the card (darker than it; prototype #261d2b on
+    // the purple theme), normal text, never a ring — these attributes aren't targets.
+    private HudElement AlsoChip(Func<string> text) => new BubbleElement(new RowElement(new HudElement[]
         {
             new SpacerElement(0f, TagHeight),
             new TextElement(text, Color: () => TextColor(), NoWrap: true),
         }, Gap: 0.01f))
     {
-        FillColorFn = () => Fill(Over(AccentColor() with { A = 0.16f }, CardColor())),
-        OutlineColorFn = () => met() ? SuccessColor() with { A = 0.55f } : (ColorRgba?)null,
+        FillColorFn = () => Fill(PanelColor()),
         CornerRadius = RoundRadius(TagHeight), PaddingX = 7f, PaddingY = 0f,
     };
 

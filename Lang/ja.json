@@ -18,6 +18,7 @@
   "mo.calc.exactLine": "{0} 件確認 · {1} 件一致",
   "mo.calc.normalLine": "{0} / {1} 組み合わせ",
   "mo.cancel": "キャンセル",
+  "mo.card.also": "その他",
   "mo.card.apply": "適用",
   "mo.card.details": "詳細",
   "mo.card.equipped": "装備中",
@@ -71,6 +72,7 @@
   "mo.results.needAtLeast": "選択したカテゴリにモジュールが最低 {0} 個必要です。",
   "mo.results.noCombo": "すべての最小値を満たす組み合わせがありません。",
   "mo.results.noCombo.hint": "最小値を下げるか、カテゴリを増やしてください。",
+  "mo.results.rankedNote": "総合スコア順です。最小値のないターゲットは必須ではありません。",
   "mo.results.status.best": "● 現在の装備より {0} · {1} 組み合わせ",
   "mo.results.status.calculating": "計算中…",
   "mo.results.status.cancelled": "探索をキャンセルしました。",
@@ -98,5 +100,7 @@
   "mo.targets.caption": "ターゲット",
   "mo.targets.hint": "最小合計（任意）",
   "mo.targets.minPlaceholder": "最小",
+  "mo.targets.noMinimum.many": "{0} は最小値がないため、結果に影響しません。必須にするには最小値を設定してください。",
+  "mo.targets.noMinimum.one": "{0} は最小値がないため、結果に影響しません。必須にするには最小値を設定してください。",
   "mo.window.title": "モジュールオプティマイザー"
 }

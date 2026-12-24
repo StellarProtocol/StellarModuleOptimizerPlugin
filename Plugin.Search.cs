@@ -177,6 +177,11 @@ public sealed partial class Plugin
         {
             if (kv.Value > 0) { _hadMinSumFloors = true; break; }
         }
+        _runHasFreeTarget = false;
+        foreach (var id in _runTargetIds)
+        {
+            if (OptimizerText.HasNoMinimum(_runMinSums, id)) { _runHasFreeTarget = true; break; }
+        }
         _haveOptimized = true;
         _detailsRow = -1;
         SnapshotComboStrings();

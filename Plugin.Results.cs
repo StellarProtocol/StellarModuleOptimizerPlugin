@@ -32,6 +32,10 @@ public sealed partial class Plugin
         {
             ToolHeader(() => _loc.T("mo.results.header"), () => _resultsStatus.Get(_uiGen, _equippedGen),
                 ResultsStatusColor),
+            // Scoring counts every attribute, so a target with no minimum isn't required — say so when the shown run had
+            // one (approved prototype modopt-targets-hint; the user kept the scoring and chose to explain it here).
+            new ConditionalElement(() => ShowCards && _runHasFreeTarget,
+                MutedLine(() => _loc.T("mo.results.rankedNote"))),
             new ConditionalElement(() => _invAvailable,
                 SectionPanel(() => _loc.T("mo.equippedNow.caption"), () => _equippedHint.Get(_uiGen, _equippedGen),
                     TagRows(_liveTags, () => { EnsureLiveTags(); return _liveTags.Rows; },
@@ -68,7 +72,9 @@ public sealed partial class Plugin
 
     // Up to MaxTagRows horizontal lists of tags, packed by `layout` (Plugin.Results.Data.cs). Each row is a lazily built
     // Conditional, so a card with 3 targets builds one short row, not 8 × 8 tags.
-    private HudElement TagRows(TagLayout layout, Func<int> rows, Func<int, string> text, Func<int, bool> met)
+    // `dim` (optional): that tag's text draws muted (a no-minimum target the set doesn't carry).
+    private HudElement TagRows(TagLayout layout, Func<int> rows, Func<int, string> text, Func<int, bool> met,
+        Func<int, bool>? dim = null)
     {
         var rowEls = new HudElement[MaxTagRows];
         for (var r = 0; r < MaxTagRows; r++)
@@ -78,7 +84,8 @@ public sealed partial class Plugin
             for (var c = 0; c < MaxTagsPerRow; c++)
             {
                 var col = c;
-                slots[c] = Tag(() => text(layout.RowStart[row] + col), () => met(layout.RowStart[row] + col));
+                slots[c] = Tag(() => text(layout.RowStart[row] + col), () => met(layout.RowStart[row] + col),
+                    dim == null ? null : () => dim(layout.RowStart[row] + col));
             }
             rowEls[r] = new ConditionalElement(() => row < rows(),
                 new ListElement(() => row < rows() ? layout.RowCount[row] : 0, slots) { Horizontal = true, Gap = TagGap });

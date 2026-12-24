@@ -8,7 +8,8 @@ namespace Stellar.ModuleOptimizer;
 
 /// <summary>
 /// One result card (Card colour, it sits on the window — R6): [#rank  score  gain … Details  Apply] over the card's
-/// target-total tags (outlined green where that attribute has a minimum and reaches it). Details opens ONE card at a
+/// target-total tags (outlined green where that attribute has a minimum and reaches it; muted text for a no-minimum
+/// target the set doesn't carry) and the "Also" row of strong non-target attributes. Details opens ONE card at a
 /// time: the 5 modules as 26 px tiles, then a Now / New / Change table of every attribute the swap changes (this
 /// replaces the old shared Preview panel and its "→", which the game font draws blank). The set you already wear shows
 /// a check-mark picture + "Equipped" instead of Apply. Each card is wrapped in a lazily built Conditional, so only the
@@ -51,7 +52,14 @@ public sealed partial class Plugin
                         DetailsLabelW),
                     ApplyArea(idx),
                 }, Gap: 8f),
-                TagRows(_runTags, () => _runTags.Rows, t => CardTag(idx, t), t => CardTagMet(idx, t)),
+                // Tags, then the "Also" row 4 px under them (hidden when the set has no strong non-target attribute, so
+                // card heights differ — the list is a ListElement of Conditionals, not a fixed-pitch virtual list).
+                new ColumnElement(new HudElement[]
+                {
+                    TagRows(_runTags, () => _runTags.Rows, t => CardTag(idx, t), t => CardTagMet(idx, t),
+                        t => CardTagDim(idx, t)),
+                    new ConditionalElement(() => CardAlsoCount(idx) > 0, AlsoRow(idx)),
+                }, Gap: TagGap),
                 new ConditionalElement(() => _detailsRow == idx, BuildDetails()),
             }, Gap: 6f))
             {
@@ -59,6 +67,25 @@ public sealed partial class Plugin
             });
         }
         return slots;
+    }
+
+    // [Also | chip chip chip]: a small regular muted label in a fixed 38 px box (RichEmoji = the regular TMP face, the
+    // only regular-weight path that honours FontSize on Menu windows), then the chips (Plugin.Style.Blocks.cs AlsoChip).
+    private HudElement AlsoRow(int idx)
+    {
+        var chips = new HudElement[MaxAlsoChips];
+        for (var c = 0; c < MaxAlsoChips; c++)
+        {
+            var col = c;
+            chips[c] = AlsoChip(() => CardAlso(idx, col));
+        }
+        return new RowElement(new HudElement[]
+        {
+            new TextElement(() => _loc.T("mo.card.also"), Color: () => MutedColor(), Width: AlsoLabelW, NoWrap: true,
+                FontSize: 12) { RichEmoji = true, Ellipsize = true, CenterCaps = true },
+            new ListElement(() => CardAlsoCount(idx), chips) { Horizontal = true, Gap = TagGap },
+            new SpacerElement(0f),   // flexible: keeps the chips left-aligned
+        }, Gap: TagGap);
     }
 
     private ColorRgba GainColor(int sign, ColorRgba surface) => sign > 0 ? Readable(SuccessColor(), surface)

@@ -18,6 +18,7 @@
   "mo.calc.exactLine": "{0}개 확인 · {1}개 일치",
   "mo.calc.normalLine": "조합 {0} / {1}",
   "mo.cancel": "취소",
+  "mo.card.also": "기타",
   "mo.card.apply": "적용",
   "mo.card.details": "상세",
   "mo.card.equipped": "장착됨",
@@ -71,6 +72,7 @@
   "mo.results.needAtLeast": "선택한 카테고리에 모듈이 최소 {0}개 필요합니다.",
   "mo.results.noCombo": "모든 최소값을 만족하는 조합이 없습니다.",
   "mo.results.noCombo.hint": "최소값을 낮추거나 카테고리를 더 켜세요.",
+  "mo.results.rankedNote": "종합 점수 순입니다. 최소값이 없는 목표는 필수가 아닙니다.",
   "mo.results.status.best": "● 현재 장착보다 {0} · 조합 {1}개",
   "mo.results.status.calculating": "계산 중…",
   "mo.results.status.cancelled": "탐색이 취소되었습니다.",
@@ -98,5 +100,7 @@
   "mo.targets.caption": "목표",
   "mo.targets.hint": "최소 합계 (선택)",
   "mo.targets.minPlaceholder": "최소",
+  "mo.targets.noMinimum.many": "{0}에는 최소값이 없어 결과에 영향을 주지 않습니다. 필수로 하려면 최소값을 설정하세요.",
+  "mo.targets.noMinimum.one": "{0}에는 최소값이 없어 결과에 영향을 주지 않습니다. 필수로 하려면 최소값을 설정하세요.",
   "mo.window.title": "모듈 최적화"
 }

@@ -300,6 +300,7 @@ public sealed partial class Plugin : IStellarPlugin
     {
         if (value <= 0) _minSums.Remove(attrId);
         else _minSums[attrId] = value;
+        _minSumGen++;   // the Setup "no minimum" hint re-derives (Plugin.Setup.cs)
         PersistTargets();
     }
 

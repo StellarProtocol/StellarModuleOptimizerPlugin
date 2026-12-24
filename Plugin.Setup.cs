@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Text;
 using Stellar.Abstractions.Domain;
 using Stellar.Abstractions.Domain.Inventory;
 using Stellar.Abstractions.Services;
@@ -33,10 +34,17 @@ public sealed partial class Plugin
     private readonly HoverSlots _targetHover = new(MaxAttrSlots);
     private readonly HoverSlots _pickerHover = new(MaxAttrSlots);
 
-    private TextCache? _setupStatus, _notEnoughText, _noMatchText;
+    private TextCache? _setupStatus, _notEnoughText, _noMatchText, _noMinHint;
+
+    // "No minimum" hint (approved prototype modopt-targets-hint): scoring counts every attribute, so a target with no
+    // minimum doesn't steer the result. Rebuilt only when the targets / language (_uiGen) or a minimum (_minSumGen,
+    // bumped by SetMinSum) change; the poll reads the cached string, "" = hidden.
+    private int _minSumGen;
+    private readonly List<int> _noMinTargets = new();
 
     private HudElement BuildSetupRoot()
     {
+        _noMinHint = new TextCache(BuildNoMinimumHint);
         _setupStatus = new TextCache(() => _invAvailable
             ? _loc.TFormat("mo.setup.status", OptimizerText.Count(_invModuleCount), _invEquippedSlotCount, SlotCount)
             : _loc.T("mo.setup.notInWorld"));
@@ -101,6 +109,9 @@ public sealed partial class Plugin
         new ConditionalElement(() => _invAvailable && _invModuleCount > 0, new ColumnElement(new HudElement[]
         {
             new ListElement(() => _targetIds.Count, BuildTargetRows()) { Gap = ListRowGap },
+            // Theme Caution (amber) text, wrapping, between the rows and "+ Add attribute"; gone once every target has one.
+            new ConditionalElement(() => NoMinimumHint().Length > 0,
+                new TextElement(NoMinimumHint, Color: () => CautionTextOnPanel())),
             PillRow(OpenToggleButton(() => _loc.T(_pickerOpen ? "mo.addAttr.close" : "mo.addAttr.open"),
                 () => _pickerOpen, TogglePicker, AddAttrLabelW)),
             new ConditionalElement(() => _pickerOpen, BuildPickerPanel()),
@@ -131,6 +142,23 @@ public sealed partial class Plugin
             }, Gap: 6f));
         }
         return slots;
+    }
+
+    private string NoMinimumHint() => _noMinHint!.Get(_uiGen, _minSumGen);
+
+    // "Life Wave has no minimum, …" / "Life Wave, Elite Strike have no minimum, …" — names joined with ", ".
+    private string BuildNoMinimumHint()
+    {
+        var count = OptimizerText.CollectTargetsWithoutMinimum(_targetIds, _minSums, _noMinTargets);
+        var key = OptimizerText.NoMinimumHintKey(count);
+        if (key is null) return string.Empty;
+        var names = new StringBuilder();
+        foreach (var id in _noMinTargets)
+        {
+            if (names.Length > 0) names.Append(", ");
+            names.Append(ResolveAttrNameOrId(id));
+        }
+        return _loc.TFormat(key, names.ToString());
     }
 
     // Current floor as display text ("" when none) — seeds the min-sum field. Cached number strings (no per-poll alloc).

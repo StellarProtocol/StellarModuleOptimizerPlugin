@@ -84,6 +84,81 @@ internal static class OptimizerText
         return w;
     }
 
+    // ---- "No minimum" hint (Setup TARGETS) -----------------------------------
+    // Scoring counts every attribute the same, so a target with no minimum does not steer the result (the #1 set can
+    // show it at 0). The user kept the scoring and asked for the UI to say so (approved prototype modopt-targets-hint).
+
+    /// <summary>
+    /// Fills <paramref name="into"/> with the targets that have no minimum (absent, or 0 / negative), in target order,
+    /// and returns how many there are.
+    /// </summary>
+    internal static int CollectTargetsWithoutMinimum(IReadOnlyList<int> targets, IReadOnlyDictionary<int, int> minSums,
+        List<int> into)
+    {
+        into.Clear();
+        foreach (var id in targets)
+        {
+            if (HasNoMinimum(minSums, id)) into.Add(id);
+        }
+        return into.Count;
+    }
+
+    /// <summary>True when <paramref name="attrId"/> has no minimum: no entry, or 0 / negative (= no floor).</summary>
+    internal static bool HasNoMinimum(IReadOnlyDictionary<int, int> minSums, int attrId)
+        => !minSums.TryGetValue(attrId, out var floor) || floor <= 0;
+
+    /// <summary>The hint's catalog key for <paramref name="count"/> targets without a minimum; null = no hint.</summary>
+    internal static string? NoMinimumHintKey(int count) => count switch
+    {
+        <= 0 => null,
+        1 => "mo.targets.noMinimum.one",
+        _ => "mo.targets.noMinimum.many",
+    };
+
+    // ---- "Also" chips (result cards) -----------------------------------------
+
+    /// <summary>Lowest total an "Also" chip shows: rung 5 (16) — rungs 5 / 6 carry most of a set's score.</summary>
+    internal static int AlsoMinTotal => CombatPower.AttrThresholds[4];
+
+    /// <summary>
+    /// The card's "Also" chips: the combo's NON-target attributes whose total is at least <see cref="AlsoMinTotal"/>,
+    /// higher rung first, then higher total, then lower attr id; at most <paramref name="outIds"/>.Length of them.
+    /// Writes ids and totals to the out arrays and returns the count.
+    /// </summary>
+    internal static int PickAlsoAttrs(IReadOnlyDictionary<int, int> totals, IReadOnlyCollection<int> targetIds,
+        int[] outIds, int[] outTotals)
+    {
+        var count = 0;
+        foreach (var kv in totals)
+        {
+            if (kv.Value < AlsoMinTotal || Contains(targetIds, kv.Key)) continue;
+            // Insertion into the small sorted prefix; an item that sorts past the last kept slot is dropped.
+            var pos = count;
+            while (pos > 0 && AlsoBefore(kv.Key, kv.Value, outIds[pos - 1], outTotals[pos - 1])) pos--;
+            if (pos >= outIds.Length) continue;
+            var last = Math.Min(count, outIds.Length - 1);
+            for (var j = last; j > pos; j--) { outIds[j] = outIds[j - 1]; outTotals[j] = outTotals[j - 1]; }
+            outIds[pos] = kv.Key;
+            outTotals[pos] = kv.Value;
+            if (count < outIds.Length) count++;
+        }
+        return count;
+    }
+
+    private static bool AlsoBefore(int idA, int totalA, int idB, int totalB)
+    {
+        int rungA = CombatPower.LevelFor(totalA), rungB = CombatPower.LevelFor(totalB);
+        if (rungA != rungB) return rungA > rungB;
+        if (totalA != totalB) return totalA > totalB;
+        return idA < idB;
+    }
+
+    private static bool Contains(IReadOnlyCollection<int> ids, int id)
+    {
+        foreach (var x in ids) if (x == id) return true;
+        return false;
+    }
+
     /// <summary>
     /// Greedy left-to-right packing of item widths into rows of at most <paramref name="maxWidth"/> (items separated
     /// by <paramref name="gap"/>), at most <paramref name="maxPerRow"/> per row and <paramref name="rowStart"/>.Length

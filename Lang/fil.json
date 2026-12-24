@@ -18,6 +18,7 @@
   "mo.calc.exactLine": "{0} nasuri · {1} tugma",
   "mo.calc.normalLine": "{0} / {1} kombinasyon",
   "mo.cancel": "Kanselahin",
+  "mo.card.also": "Pati",
   "mo.card.apply": "Ilapat",
   "mo.card.details": "Detalye",
   "mo.card.equipped": "Suot na",
@@ -71,6 +72,7 @@
   "mo.results.needAtLeast": "Kailangan ng hindi bababa sa {0} module sa mga napiling kategorya.",
   "mo.results.noCombo": "Walang kombinasyong umaabot sa lahat ng minimum.",
   "mo.results.noCombo.hint": "Babaan ang isang minimum o buksan ang mas maraming kategorya.",
+  "mo.results.rankedNote": "Nakaayos ayon sa kabuuang score. Hindi kailangan ang mga target na walang minimum.",
   "mo.results.status.best": "● Pinakamahusay ay {0} kaysa sa suot mo · {1} combo",
   "mo.results.status.calculating": "Kinakalkula…",
   "mo.results.status.cancelled": "Kinansela ang paghahanap.",
@@ -98,5 +100,7 @@
   "mo.targets.caption": "Mga Target",
   "mo.targets.hint": "minimum na kabuuan (opsyonal)",
   "mo.targets.minPlaceholder": "min",
+  "mo.targets.noMinimum.many": "Walang minimum ang {0}, kaya hindi nila mababago ang resulta. Maglagay ng minimum para kailanganin ang mga ito.",
+  "mo.targets.noMinimum.one": "Walang minimum ang {0}, kaya hindi nito mababago ang resulta. Maglagay ng minimum para kailanganin ito.",
   "mo.window.title": "Module Optimizer"
 }

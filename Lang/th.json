@@ -18,6 +18,7 @@
   "mo.calc.exactLine": "ตรวจแล้ว {0} · ตรงเงื่อนไข {1}",
   "mo.calc.normalLine": "{0} / {1} ชุด",
   "mo.cancel": "ยกเลิก",
+  "mo.card.also": "อื่นๆ",
   "mo.card.apply": "ใช้",
   "mo.card.details": "รายละเอียด",
   "mo.card.equipped": "สวมอยู่",
@@ -71,6 +72,7 @@
   "mo.results.needAtLeast": "ต้องมีโมดูลอย่างน้อย {0} ชิ้นในหมวดที่เลือก",
   "mo.results.noCombo": "ไม่มีชุดใดถึงค่าขั้นต่ำทั้งหมด",
   "mo.results.noCombo.hint": "ลดค่าขั้นต่ำหรือเปิดหมวดเพิ่ม",
+  "mo.results.rankedNote": "เรียงตามคะแนนรวม เป้าหมายที่ไม่ได้ตั้งขั้นต่ำจะไม่ถูกบังคับ",
   "mo.results.status.best": "● ดีที่สุด {0} จากที่สวมอยู่ · {1} ชุด",
   "mo.results.status.calculating": "กำลังคำนวณ…",
   "mo.results.status.cancelled": "ยกเลิกการค้นหาแล้ว",
@@ -98,5 +100,7 @@
   "mo.targets.caption": "เป้าหมาย",
   "mo.targets.hint": "ผลรวมขั้นต่ำ (ไม่บังคับ)",
   "mo.targets.minPlaceholder": "ขั้นต่ำ",
+  "mo.targets.noMinimum.many": "{0} ยังไม่ได้ตั้งขั้นต่ำ จึงไม่มีผลต่อผลลัพธ์ ตั้งขั้นต่ำเพื่อบังคับให้มี",
+  "mo.targets.noMinimum.one": "{0} ยังไม่ได้ตั้งขั้นต่ำ จึงไม่มีผลต่อผลลัพธ์ ตั้งขั้นต่ำเพื่อบังคับให้มี",
   "mo.window.title": "ตัวปรับโมดูล"
 }
